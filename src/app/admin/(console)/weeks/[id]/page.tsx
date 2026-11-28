@@ -6,7 +6,7 @@ import { requireAdmin } from "@/lib/server/admin";
 import { classOptions, siteOrigin } from "@/lib/server/admin-data";
 import WeekForm, { type WeekInitial } from "@/components/admin/WeekForm";
 import CollapsibleSection from "@/components/admin/CollapsibleSection";
-import { DeleteActivityButton, WeekAdminActions, WeekLink, WindowControls } from "@/components/admin/WeekControls";
+import { DeleteActivityButton, GeofenceToggle, WeekAdminActions, WeekLink, WindowControls } from "@/components/admin/WeekControls";
 import { ProjectQrButton, type QrTarget } from "@/components/admin/QrProjector";
 import { activityTypeSummary } from "@/lib/activities/registry";
 import { windowLabel, windowState, formatAccra } from "@/lib/window";
@@ -43,7 +43,7 @@ export default async function WeekPage(props: PageProps<"/admin/weeks/[id]">) {
     <div className="space-y-14">
       <div className="space-y-4">
         <p className="label">
-          <Link href={`/admin/classes/${week.class_id}`} className="underline underline-offset-2">{week.classes.name}</Link> · Week {week.number} · {state}
+          <Link href={`/admin/classes/${week.class_id}`} className="underline underline-offset-2">{week.classes.name}</Link> · Week {week.number} · {state} · {week.geofence_enabled ? "In-class (geofence on)" : "Take-home (geofence off)"}
         </p>
         <h1 className="display text-4xl sm:text-5xl">{week.title}</h1>
         <p className="text-sm">{formatAccra(week.opens_at)} to <strong>{formatAccra(week.closes_at)}</strong> (Accra time)</p>
@@ -57,7 +57,7 @@ export default async function WeekPage(props: PageProps<"/admin/weeks/[id]">) {
       <section className="space-y-3">
         <h2 className="label">Week link & QR code</h2>
         <WeekLink weekId={id} url={weekUrl} qr={qrItem} />
-        <p className="text-sm">The link opens the sign-in page only. Time window, geofence and class code still apply.</p>
+        <p className="text-sm">The link opens the sign-in page only. Time window and class code apply; when geofencing is on, location is checked when students start an activity.</p>
       </section>
 
       <section className="card p-6 sm:p-7 space-y-5">
@@ -95,8 +95,11 @@ export default async function WeekPage(props: PageProps<"/admin/weeks/[id]">) {
       </section>
 
       <section className="space-y-3">
-        <h2 className="label">During class</h2>
-        <WindowControls weekId={id} />
+        <h2 className="label">During class / Take-home</h2>
+        <div className="flex flex-wrap items-start gap-2">
+          <WindowControls weekId={id} />
+          <GeofenceToggle weekId={id} enabled={week.geofence_enabled} />
+        </div>
       </section>
 
       <CollapsibleSection

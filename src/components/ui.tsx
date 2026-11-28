@@ -97,25 +97,45 @@ function fmtLeft(ms: number) {
   const m = Math.floor((s % 3600) / 60);
   const sec = s % 60;
   const p = (n: number) => String(n).padStart(2, "0");
-  if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h`;
+  if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h ${p(m)}m`;
   return h > 0 ? `${h}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
 }
 
 /** Countdown driven by the server clock offset (NF-12). Calls onZero once when it reaches zero. */
-export function Countdown({ target, label, size = "lg", onZero }: { target: number; label: string; size?: "md" | "lg" | "xl"; onZero?: () => void }) {
+export function Countdown({
+  target,
+  label,
+  sublabel,
+  size = "lg",
+  highlightUrgent = false,
+  onZero,
+}: {
+  target: number;
+  label: string;
+  sublabel?: string;
+  size?: "md" | "lg" | "xl";
+  highlightUrgent?: boolean;
+  onZero?: () => void;
+}) {
   const [now, setNow] = useState(() => serverNow());
   useEffect(() => {
     const t = setInterval(() => setNow(serverNow()), 1000);
     return () => clearInterval(t);
   }, []);
   const left = target - now;
+  const urgent = highlightUrgent && left <= 5 * 60_000;
+  const critical = highlightUrgent && left <= 60_000;
   useEffect(() => {
     if (left <= 0 && onZero) onZero();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [left <= 0]);
+  }, [left <= 0, target]);
   return (
     <div role="timer" aria-label={`${label}: ${fmtLeft(left)}`}>
-      <Stat value={fmtLeft(left)} label={label} size={size} />
+      <Stat
+        value={<span className={critical ? "text-bad" : urgent ? "text-brand" : undefined}>{fmtLeft(left)}</span>}
+        label={sublabel ? `${label} · ${sublabel}` : label}
+        size={size}
+      />
     </div>
   );
 }

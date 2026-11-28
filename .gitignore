@@ -44,3 +44,7 @@ next-env.d.ts
 # old prototype (kept as the lesson 1 fallback)
 prototype/node_modules/
 prototype/data/
+
+PE-155-Intro-to-IT-week-1.xlsx
+PE-155-registered-students.csv
+STUDENT-INSTRUCTIONS.txt

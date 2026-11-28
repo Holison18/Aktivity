@@ -15,22 +15,17 @@ export type Pos = { lat: number; lng: number; accuracy: number };
 export type PosError = "denied" | "unavailable" | "timeout" | "unsupported";
 export type PosResult = { position: Pos; at: number } | { positionError: PosError; at: number };
 
-let last: PosResult | null = null;
-
-/** Asks the browser for a high-accuracy position. Reuses a reading younger than `maxAgeMs`. */
-export function getPosition(maxAgeMs = 60_000, timeoutMs = 15_000): Promise<PosResult> {
-  if (last && "position" in last && Date.now() - last.at < maxAgeMs) return Promise.resolve(last);
+/** Asks the browser for the student's current location (fresh reading, no caching). */
+export function getPosition(timeoutMs = 15_000): Promise<PosResult> {
   if (typeof navigator === "undefined" || !navigator.geolocation) return Promise.resolve({ positionError: "unsupported", at: Date.now() });
   return new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
       (p) => {
-        last = { position: { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }, at: Date.now() };
-        resolve(last);
+        resolve({ position: { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }, at: Date.now() });
       },
       (err) => {
         const code: PosError = err.code === err.PERMISSION_DENIED ? "denied" : err.code === err.TIMEOUT ? "timeout" : "unavailable";
-        last = { positionError: code, at: Date.now() };
-        resolve(last);
+        resolve({ positionError: code, at: Date.now() });
       },
       { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 },
     );
@@ -42,7 +37,7 @@ export const posFields = (r: PosResult | null) =>
 
 // ------------------------------------------------------------------ HTTP (NF-10)
 export type ApiResult<T> = { ok: true; status: number; data: T } | { ok: false; status: number; data: ApiError };
-export type ApiError = { error: string; message?: string; reason?: string; distanceM?: number | null; accuracyM?: number | null; state?: string };
+export type ApiError = { error: string; message?: string; reason?: string; distanceM?: number | null; accuracyM?: number | null; state?: string; attemptsRemaining?: number };
 
 /**
  * POSTs JSON. Network failures and 5xx responses are retried with backoff (NF-10).

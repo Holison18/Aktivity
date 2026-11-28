@@ -1,7 +1,7 @@
 // Time window rules (FR-07 to FR-11). The server clock decides; pass `now` from the server.
 
-/** Submissions are accepted up to this long after closing, to cover network delay (FR-09). */
-export const SUBMIT_GRACE_MS = 20_000;
+/** Submissions are accepted up to this long after closing, to cover auto-submit bursts and network delay (FR-09). */
+export const SUBMIT_GRACE_MS = 60_000;
 
 export type WindowWeek = { published: boolean; opens_at: string | Date; closes_at: string | Date };
 

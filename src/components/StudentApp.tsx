@@ -39,7 +39,7 @@ type Started = {
 type Submitted = { attemptNo: number; score: number; maxScore: number; result: ScoreResult; flagged: boolean; attemptsLeft: number; best: number | null };
 
 type Screen = "boot" | "login" | "register" | "locate" | "week" | "activity" | "result";
-type Pending = { kind: "login" } | { kind: "start"; activityId: string };
+type PendingStart = { activityId: string } | null;
 type LocState = { status: "intro" | "checking" | "denied"; reason?: string; distanceM?: number | null; accuracyM?: number | null };
 
 const ACCRA_FMT = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Accra", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -57,18 +57,16 @@ export default function StudentApp(props: WeekProps) {
   const [screen, setScreen] = useState<Screen>(props.hasSession === false ? "login" : "boot");
   const [index, setIndex] = useState("");
   const [reg, setReg] = useState({ indexConfirm: "", name: "", classCode: "" });
-  const [registering, setRegistering] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loc, setLoc] = useState<LocState>({ status: "intro" });
-  const [pending, setPending] = useState<Pending>({ kind: "login" });
+  const [pendingStart, setPendingStart] = useState<PendingStart>(null);
   const [week, setWeek] = useState<WeekData | null>(null);
   const [started, setStarted] = useState<Started | null>(null);
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
   const [submitState, setSubmitState] = useState<{ status: "idle" | "sending" | "error"; retry?: number; message?: string }>({ status: "idle" });
   const [confirmIncomplete, setConfirmIncomplete] = useState(false);
   const [submitted, setSubmitted] = useState<Submitted | null>(null);
-  const lastPos = useRef<PosResult | null>(null);
   const submitting = useRef(false);
 
   // First clock offset from the server render; refined by every /api/s/week response (NF-12).
@@ -150,44 +148,32 @@ export default function StudentApp(props: WeekProps) {
     };
   }, [screen, weekStateValue, loadWeek]);
 
-  const needsLocation = (w?: WeekData | null) =>
-    w
-      ? w.week.geofenceEnabled && w.week.state === "open"
-      : props.geofenceEnabled && props.state !== "unpublished" && serverNow() >= Date.parse(props.opensAt) && serverNow() < Date.parse(props.closesAt);
-
-  // --------------------------------------------------------------- location
-  function handleDenial(d: ApiError, p: Pending) {
-    setPending(p);
+  // --------------------------------------------------------------- location (only when starting a geofenced activity)
+  function handleDenial(d: ApiError, activityId: string) {
+    setPendingStart({ activityId });
     setLoc({ status: "denied", reason: d.reason, distanceM: d.distanceM, accuracyM: d.accuracyM });
     setScreen("locate");
   }
 
-  async function checkLocationThen(p: Pending, forceFresh = false) {
-    setPending(p);
+  async function checkLocationAndStart(activityId: string) {
+    setPendingStart({ activityId });
     setLoc({ status: "checking" });
     setScreen("locate");
-    // Reuse a fresh reading (<30s) when transitioning straight from sign-in to Start activity,
-    // avoiding a second 3-15s indoor GPS cold fix. Retries after denial always force a fresh reading.
-    const maxAgeMs = !forceFresh && p.kind === "start" ? 30_000 : 0;
-    const r = await getPosition(maxAgeMs);
-    lastPos.current = r;
-    if (p.kind === "login") await doLogin(r);
-    else await doStart(p.activityId, r);
+    const r = await getPosition();
+    await doStart(activityId, r);
   }
 
-  // ------------------------------------------------------------------ login
-  async function doLogin(pos: PosResult | null, withRegister = registering) {
+  // ------------------------------------------------------------------ login (no location check)
+  async function doLogin(withRegister: boolean) {
     setBusy(true);
     setError(null);
     const r = await post<{ status: "ok" | "register" }>("/api/s/login", {
       token: props.token,
       index,
-      ...posFields(pos),
       register: withRegister ? reg : undefined,
     });
     setBusy(false);
     if (r.ok && r.data.status === "register") {
-      setRegistering(true);
       setReg((x) => ({ ...x, indexConfirm: "" }));
       setScreen("register");
       return;
@@ -198,16 +184,6 @@ export default function StudentApp(props: WeekProps) {
       if (!w) setError("Signed in, but the week could not be loaded. Reload the page.");
       return;
     }
-    if (r.data.error === "location") {
-      if (r.data.reason === "no_position" && !pos) {
-        // Show the intro prompt instead of calling getCurrentPosition after await (iOS blocks geolocation without a direct tap).
-        setPending({ kind: "login" });
-        setLoc({ status: "intro" });
-        setScreen("locate");
-        return;
-      }
-      return handleDenial(r.data, { kind: "login" });
-    }
     setError(r.data.message ?? "Something went wrong. Try again.");
     setScreen(withRegister ? "register" : "login");
   }
@@ -215,18 +191,13 @@ export default function StudentApp(props: WeekProps) {
   function onLoginSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!index.trim()) return setError("Type your index or reference number.");
-    if (needsLocation()) {
-      setPending({ kind: "login" });
-      setLoc({ status: "intro" });
-      setScreen("locate");
-    } else doLogin(null, false);
+    doLogin(false);
   }
 
-  async function onRegisterSubmit(e: React.FormEvent) {
+  function onRegisterSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!reg.indexConfirm.trim() || !reg.name.trim() || !reg.classCode.trim()) return setError("Fill in all three fields.");
-    const pos = needsLocation() ? await getPosition(120_000) : null;
-    await doLogin(pos, true);
+    doLogin(true);
   }
 
   // ------------------------------------------------------------------ start
@@ -237,6 +208,7 @@ export default function StudentApp(props: WeekProps) {
     setBusy(false);
     if (r.ok) {
       setStarted(r.data);
+      setSubmitted(null);
       const draftKey = `sap:${activityId}:${r.data.attemptNo}:${week?.student.index ?? index}`;
       setAnswers(loadDraft<Record<string, unknown>>(draftKey) ?? {});
       setSubmitState({ status: "idle" });
@@ -245,7 +217,7 @@ export default function StudentApp(props: WeekProps) {
       window.scrollTo({ top: 0 });
       return;
     }
-    if (r.data.error === "location") return handleDenial(r.data, { kind: "start", activityId });
+    if (r.data.error === "location") return handleDenial(r.data, activityId);
     if (r.status === 401) {
       setScreen("login");
       setError(r.data.message ?? "Sign in again.");
@@ -257,14 +229,15 @@ export default function StudentApp(props: WeekProps) {
   }
 
   function onStart(activityId: string) {
-    if (week?.week.geofenceEnabled) checkLocationThen({ kind: "start", activityId });
-    else {
-      // Remember which activity is starting so its button shows the spinner while the server answers.
-      setPending({ kind: "start", activityId });
+    setPendingStart({ activityId });
+    if (week?.week.geofenceEnabled) {
+      setLoc({ status: "intro" });
+      setScreen("locate");
+    } else {
       doStart(activityId, null);
     }
   }
-  const isStarting = (activityId: string) => busy && pending.kind === "start" && pending.activityId === activityId;
+  const isStarting = (activityId: string) => busy && pendingStart?.activityId === activityId;
 
   // ----------------------------------------------------------------- submit
   const draftKey = started ? `sap:${started.activity.id}:${started.attemptNo}:${week?.student.index ?? index}` : "";
@@ -280,11 +253,9 @@ export default function StudentApp(props: WeekProps) {
       if (!started || submitting.current) return;
       submitting.current = true;
       setSubmitState({ status: "sending" });
-      // Location is re-checked with a fresh reading at submit; submissions outside the radius are blocked.
-      const pos = week?.week.geofenceEnabled ? await getPosition(0, 10_000) : null;
       const r = await post<Submitted>(
         "/api/s/submit",
-        { activityId: started.activity.id, ticket: started.ticket, answers, auto, ...posFields(pos) },
+        { activityId: started.activity.id, ticket: started.ticket, answers, auto },
         { retries: 6, onRetry: (n) => setSubmitState({ status: "sending", retry: n }) },
       );
       submitting.current = false;
@@ -297,27 +268,38 @@ export default function StudentApp(props: WeekProps) {
         loadWeek();
         return;
       }
-      if (r.data.error === "location") {
-        const info = DENIAL_TEXT[r.data.reason ?? "no_position"];
-        let detail = info ? `${info.title}. ${info.body}` : "You must be inside the allowed class area to submit.";
-        if (r.data.reason === "outside" && r.data.distanceM != null) {
-          detail = `You are outside the class area (about ${r.data.distanceM.toLocaleString("en-GB")} m from the centre). Move into the classroom, then try submitting again.`;
-        } else if (r.data.reason === "low_accuracy" && r.data.accuracyM != null) {
-          detail = `Your location is not precise enough (±${r.data.accuracyM} m). ${info?.body ?? "Try again."}`;
-        }
-        setSubmitState({
-          status: "error",
-          message: `${detail} Your answers are still kept on this device.`,
-        });
-        return;
-      }
       setSubmitState({ status: "error", message: r.data.message ?? "Your answers were not saved yet. They are kept on this device. Try again." });
     },
-    [started, answers, week, draftKey, loadWeek],
+    [started, answers, draftKey, loadWeek],
   );
 
   // ----------------------------------------------------------------- render
   const closesAt = week ? Date.parse(week.week.closesAt) : Date.parse(props.closesAt);
+
+  // Guarantee auto-submit when time runs out, even if the student clicked "Back (answers are kept)" or returned from another tab.
+  useEffect(() => {
+    if (!started || submitted || screen === "result") return;
+    const triggerIfDue = () => {
+      if (serverNow() >= closesAt && !submitting.current) {
+        void submit(true);
+      }
+    };
+    const msLeft = closesAt - serverNow();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    if (msLeft <= 0) {
+      triggerIfDue();
+    } else {
+      timer = setTimeout(triggerIfDue, msLeft);
+    }
+    const onVisible = () => {
+      if (!document.hidden) triggerIfDue();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [started, submitted, screen, closesAt, submit]);
 
   return (
     <main className="mx-auto w-full max-w-2xl flex-1 px-5 pb-24 pt-6 sm:px-8 sm:pt-10">
@@ -327,7 +309,7 @@ export default function StudentApp(props: WeekProps) {
           <span className="truncate text-sm font-semibold text-ink">{props.className}</span>
         </div>
         {week && screen !== "boot" && (
-          <button className="btn-link text-sm" onClick={async () => { await post("/api/s/logout", {}); setWeek(null); setIndex(""); setRegistering(false); setScreen("login"); }}>
+          <button className="btn-link text-sm" onClick={async () => { await post("/api/s/logout", {}); setWeek(null); setStarted(null); setSubmitted(null); setIndex(""); setScreen("login"); }}>
             Sign out
           </button>
         )}
@@ -344,21 +326,24 @@ export default function StudentApp(props: WeekProps) {
           <WindowLine state={props.state} opensAt={props.opensAt} closesAt={props.closesAt} />
 
           {screen === "login" ? (
-            <form onSubmit={onLoginSubmit} className="space-y-4" noValidate>
-              <div>
-                <label className="field-label" htmlFor="index">Index or reference number</label>
-                <input id="index" className="field text-lg tracking-wide" inputMode="numeric" autoComplete="off" spellCheck={false} value={index} onChange={(e) => setIndex(e.target.value)} autoFocus />
-                <p className="mt-1.5 text-sm text-muted">Use your student index number, or your reference number if you don&apos;t have one yet.</p>
-              </div>
-              {error && <p className="notice notice-bad" role="alert">{error}</p>}
-              <button className="btn btn-primary w-full sm:w-auto" disabled={busy} aria-busy={busy}>
-                <Busy busy={busy} label="Continue" busyLabel="Checking…" arrow />
-              </button>
-            </form>
+            <>
+              <form onSubmit={onLoginSubmit} className="space-y-4" noValidate>
+                <div>
+                  <label className="field-label" htmlFor="index">Index or reference number</label>
+                  <input id="index" className="field text-lg tracking-wide" inputMode="numeric" autoComplete="off" spellCheck={false} value={index} onChange={(e) => setIndex(e.target.value)} autoFocus />
+                  <p className="mt-1.5 text-sm text-muted">Enter 7 to 10 digits (numbers only). Always use the same number you registered with.</p>
+                </div>
+                {error && <p className="notice notice-bad" role="alert">{error}</p>}
+                <button className="btn btn-primary w-full sm:w-auto" disabled={busy} aria-busy={busy}>
+                  <Busy busy={busy} label="Continue" busyLabel="Checking…" arrow />
+                </button>
+              </form>
+              <LoginInstructions geofenceEnabled={props.geofenceEnabled} />
+            </>
           ) : (
             <form onSubmit={onRegisterSubmit} className="space-y-4" noValidate>
               <p className="notice">
-                <strong>{index.toUpperCase()}</strong> is not registered for this class yet. Register once; next time you only need your index or reference number.
+                <strong>{index.toUpperCase()}</strong> is not registered for this class yet. Register once and remember to use this exact same number every week.
               </p>
               <div>
                 <label className="field-label" htmlFor="index2">Type your index or reference number again</label>
@@ -375,24 +360,27 @@ export default function StudentApp(props: WeekProps) {
               {error && <p className="notice notice-bad" role="alert">{error}</p>}
               <div className="flex flex-wrap items-center gap-3">
                 <button className="btn btn-primary" disabled={busy} aria-busy={busy}><Busy busy={busy} label="Register and continue" busyLabel="Registering…" arrow /></button>
-                <button type="button" className="btn-link" onClick={() => { setRegistering(false); setError(null); setScreen("login"); }}>Use a different number</button>
+                <button type="button" className="btn-link" onClick={() => { setError(null); setScreen("login"); }}>Use a different number</button>
               </div>
             </form>
           )}
         </section>
       )}
 
-      {screen === "locate" && (
+      {screen === "locate" && pendingStart && (
         <section className="fade-in space-y-6">
           <h1 className="display text-4xl sm:text-5xl">Location check</h1>
           <div className="card-raised p-6 space-y-5">
             {loc.status === "intro" && (
               <>
                 <p>
-                  This week opens only <strong>inside the classroom</strong>. Your browser will now ask to share your location.
+                  This activity opens only <strong>inside the classroom</strong>. Tap below to share your location before you start.
                 </p>
                 <PrivacyNotice />
-                <button className="btn btn-primary" onClick={() => checkLocationThen(pending)}>Share my location <Arrow /></button>
+                <div className="flex flex-wrap gap-3">
+                  <button className="btn btn-primary" onClick={() => checkLocationAndStart(pendingStart.activityId)}>Share my location <Arrow /></button>
+                  <button className="btn btn-secondary" onClick={() => setScreen("week")}>Back</button>
+                </div>
               </>
             )}
             {loc.status === "checking" && <Spinner label={busy ? "Checking with the server…" : "Asking your browser for your location…"} />}
@@ -407,8 +395,8 @@ export default function StudentApp(props: WeekProps) {
                   <p>{DENIAL_TEXT[loc.reason ?? "no_position"]?.body ?? "Try again."}</p>
                 </div>
                 <div className="flex flex-wrap gap-3">
-                  <button className="btn btn-primary" onClick={() => checkLocationThen(pending, true)}>Check again <Arrow /></button>
-                  <button className="btn btn-secondary" onClick={() => setScreen(week ? "week" : "login")}>Back</button>
+                  <button className="btn btn-primary" onClick={() => checkLocationAndStart(pendingStart.activityId)}>Check again <Arrow /></button>
+                  <button className="btn btn-secondary" onClick={() => setScreen("week")}>Back</button>
                 </div>
                 <p className="text-sm">Still blocked while in class? Ask your lecturer for an exception.</p>
               </>
@@ -463,9 +451,16 @@ export default function StudentApp(props: WeekProps) {
 
       {screen === "activity" && started && week && (
         <section className="fade-in space-y-8">
-          <div className="sticky top-0 z-10 -mx-5 bg-paper/95 backdrop-blur sm:-mx-8">
-            <div className="flex items-center justify-between gap-4 px-5 py-3 sm:px-8">
-              <Countdown target={closesAt} label="Time left" size="md" onZero={() => submit(true)} />
+          <div className="sticky top-0 z-20 -mx-5 border-b border-line bg-paper/95 shadow-xs backdrop-blur sm:-mx-8">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 sm:px-8">
+              <Countdown
+                target={closesAt}
+                label="Time remaining"
+                sublabel={`Closes ${fmt(week.week.closesAt)}`}
+                size="md"
+                highlightUrgent
+                onZero={() => submit(true)}
+              />
               <ProgressPill type={started.activity.type} view={started.activity.view} value={answers} />
             </div>
             <ProgressBar type={started.activity.type} view={started.activity.view} value={answers} />
@@ -582,6 +577,39 @@ function statusText(a: WeekData["activities"][number]) {
 }
 
 const fmtNum = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+
+function LoginInstructions({ geofenceEnabled }: { geofenceEnabled: boolean }) {
+  return (
+    <section className="card p-5 space-y-3 text-sm" aria-label="Before you start">
+      <h2 className="label text-ink">Before you sign in</h2>
+      <ol className="list-decimal space-y-1.5 pl-5 text-body">
+        <li>
+          <strong>Already registered?</strong> Check the registered students list shared by your lecturer and enter the <strong>exact same index or reference number</strong> you used before. Do not switch between your index number and reference number.
+        </li>
+        <li>
+          <strong>First time here?</strong> Enter your 7 to 10 digit index or reference number (numbers only, no letters or spaces), tap <strong>Continue</strong>, then enter your full name and the class code once.
+        </li>
+        <li>
+          <strong>Read error messages carefully.</strong> You have 10 failed attempts per 10 minutes (the remaining count is shown on every error). Double-check for typos instead of tapping repeatedly.
+        </li>
+        <li>
+          {geofenceEnabled ? (
+            <>
+              <strong>Location check:</strong> You do not need location to sign in. When you click <strong>Start activity</strong>, allow your browser to share your location to verify you are in class.
+            </>
+          ) : (
+            <>
+              <strong>Take-home mode:</strong> Location is turned off for this week, so you can sign in and start from anywhere.
+            </>
+          )}
+        </li>
+        <li>
+          <strong>Type your answers &amp; watch the timer:</strong> Copy and paste is disabled in typing boxes — type your answers directly. Your remaining time stays visible at the top of the screen, answers save on your device as you work, and the system automatically submits and grades when time runs out.
+        </li>
+      </ol>
+    </section>
+  );
+}
 
 function PrivacyNotice() {
   return (

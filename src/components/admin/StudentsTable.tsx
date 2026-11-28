@@ -96,6 +96,8 @@ export default function StudentsTable({
   );
 
   const canAdd = Boolean(effectiveTargetClass);
+  const exportClassId = classId ?? (classFilter !== "all" ? classFilter : null);
+  const exportHref = exportClassId ? `/api/admin/students/export?class=${exportClassId}` : "/api/admin/students/export";
 
   return (
     <div className="space-y-6">
@@ -126,6 +128,11 @@ export default function StudentsTable({
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2.5 pb-0.5">
+          {scoped.length > 0 && (
+            <a className="btn btn-secondary btn-sm" href={exportHref}>
+              Download registered CSV
+            </a>
+          )}
           {canAdd && (
             <>
               <button

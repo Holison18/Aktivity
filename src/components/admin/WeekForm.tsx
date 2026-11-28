@@ -205,27 +205,51 @@ export default function WeekForm({
       </div>
 
       <fieldset className="card p-5 space-y-5">
-        <legend className="px-2 text-ink font-medium">Geofence</legend>
-        <label className="flex items-center gap-3 min-h-[44px]">
-          <input type="checkbox" className="h-5 w-5 accent-black" checked={v.geofence_enabled} onChange={(e) => editV({ geofence_enabled: e.target.checked })} />
-          <span className="text-ink">Require students to be inside the area</span>
-        </label>
-        {!v.geofence_enabled && <p className="notice">Geofence is off: students can open and submit this week from anywhere (for example a take-home week).</p>}
-        <GeofencePicker
-          idPrefix="w"
-          lat={v.center_lat}
-          lng={v.center_lng}
-          radius={v.radius_m}
-          autoDetectOnMount={!initial}
-          disabled={!v.geofence_enabled}
-          onLocationChange={(center_lat, center_lng) => setV((x) => ({ ...x, center_lat, center_lng }))}
-          onRadiusChange={(radius_m) => editV({ radius_m })}
-        />
-        <div className={v.geofence_enabled ? "max-w-xs" : "max-w-xs opacity-50"}>
-          <label className="field-label" htmlFor="w-acc">Accuracy limit (m)</label>
-          <input id="w-acc" className="field" inputMode="numeric" value={v.max_accuracy_m} onChange={(e) => editV({ max_accuracy_m: Number(e.target.value) || 0 })} disabled={!v.geofence_enabled} />
-          <p className="text-sm mt-1">Readings less precise than this are rejected and the student is asked to try again.</p>
+        <legend className="px-2 text-ink font-medium">Location &amp; Take-home mode</legend>
+        <div role="group" aria-label="Assignment mode" className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={v.geofence_enabled}
+            onClick={() => editV({ geofence_enabled: true })}
+          >
+            In-class (geofencing ON)
+          </button>
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={!v.geofence_enabled}
+            onClick={() => editV({ geofence_enabled: false })}
+          >
+            Take-home (geofencing OFF)
+          </button>
         </div>
+        {!v.geofence_enabled ? (
+          <p className="notice">
+            Geofencing is off: students can sign in, start, and submit this assignment from anywhere (take-home mode).
+          </p>
+        ) : (
+          <>
+            <p className="text-sm">
+              Students can sign in from anywhere, and will be asked to share their location only when they click <strong>Start activity</strong>.
+            </p>
+            <GeofencePicker
+              idPrefix="w"
+              lat={v.center_lat}
+              lng={v.center_lng}
+              radius={v.radius_m}
+              autoDetectOnMount={!initial}
+              disabled={false}
+              onLocationChange={(center_lat, center_lng) => setV((x) => ({ ...x, center_lat, center_lng }))}
+              onRadiusChange={(radius_m) => editV({ radius_m })}
+            />
+            <div className="max-w-xs">
+              <label className="field-label" htmlFor="w-acc">Accuracy limit (m)</label>
+              <input id="w-acc" className="field" inputMode="numeric" value={v.max_accuracy_m} onChange={(e) => editV({ max_accuracy_m: Number(e.target.value) || 0 })} />
+              <p className="text-sm mt-1">Readings less precise than this are rejected and the student is asked to try again.</p>
+            </div>
+          </>
+        )}
       </fieldset>
 
       <label className="flex items-center gap-3 min-h-[44px]">

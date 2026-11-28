@@ -1,4 +1,4 @@
-// Student sign-in and registration (FR-01 to FR-05, FR-14 to FR-18 at login).
+// Student sign-in and registration (FR-01 to FR-05). Location is checked when starting an activity, not at login.
 import type { NextRequest } from "next/server";
 import { json, readBody } from "@/lib/server/http";
 import { loginBody } from "@/lib/server/schemas";
@@ -6,35 +6,49 @@ import { db, must } from "@/lib/supabase/service";
 import { cleanName, isValidIndex, nameKey, normalizeIndex, sameClassCode } from "@/lib/identity";
 import { windowState } from "@/lib/window";
 import {
-  activeOverrides, denial, geoCheck, isRateLimited, logEvent, requestMeta, sessionCookie, sessionExpiryFor, weekByToken,
+  activeOverrides, attemptsRemainingNote, logEvent, loginRateLimit, requestMeta, sessionCookie, sessionExpiryFor, weekByToken,
 } from "@/lib/server/student";
-
-// One message for a wrong class code or a badly formed index/reference number, so it reveals nothing (FR-02).
-const GENERIC = { error: "generic", message: "We could not sign you in. Check your index or reference number and the class code on the board, then try again." };
 
 export async function POST(req: NextRequest) {
   const body = await readBody(req, loginBody);
   if (!body.ok) return body.res;
-  const { token, register, position, positionError } = body.data;
+  const { token, register } = body.data;
   const meta = requestMeta(req);
   const now = Date.now();
 
   const index = normalizeIndex(body.data.index);
-  const [week, rateLimited] = await Promise.all([
+  const [week, rl] = await Promise.all([
     weekByToken(token),
-    isRateLimited(index.slice(0, 32), meta.ipHash),
+    loginRateLimit(index.slice(0, 32), meta.ipHash),
   ]);
   if (!week) return json({ error: "link", message: "This week link is not valid. Ask your lecturer for the current link." }, 404);
 
   const base = { class_id: week.class_id, week_id: week.id, index_number: index.slice(0, 32), event: "login" as const, ...meta };
 
-  if (rateLimited) {
-    return json({ error: "rate", message: "Too many sign-in attempts. Wait 10 minutes, then try again." }, 429);
+  if (rl.limited) {
+    return json(
+      {
+        error: "rate",
+        attemptsRemaining: 0,
+        message: "Too many failed sign-in attempts. Wait 10 minutes, then try again.",
+      },
+      429,
+    );
   }
+
+  const fail = (error: string, message: string, status: number) => {
+    const { remaining, note } = attemptsRemainingNote(rl.byIndex, rl.limit);
+    return json({ error, attemptsRemaining: remaining, message: `${message} ${note}` }, status);
+  };
 
   if (!isValidIndex(index)) {
     await logEvent({ ...base, allowed: false, reason: "bad_index_format" });
-    return json(GENERIC, 400);
+    const shown = index || body.data.index.trim();
+    return fail(
+      "format",
+      `"${shown}" is not a valid index or reference number. Enter 7 to 10 digits with no letters or symbols.`,
+      400,
+    );
   }
 
   const [studentRes, overrides] = await Promise.all([
@@ -44,19 +58,28 @@ export async function POST(req: NextRequest) {
   let student = must(studentRes, "load student") as { index_number: string; name: string; name_key: string } | null;
 
   if (!student && !register) {
-    // Unknown index: open the registration form (FR-02).
+    // Unknown index: open the registration form (FR-02). Does not consume a failed-attempt strike.
     await logEvent({ ...base, allowed: false, reason: "not_registered" });
     return json({ status: "register" });
   }
 
   if (register) {
-    if (normalizeIndex(register.indexConfirm) !== index) {
+    const confirmed = normalizeIndex(register.indexConfirm);
+    if (confirmed !== index) {
       await logEvent({ ...base, allowed: false, reason: "index_mismatch" });
-      return json({ error: "confirm", message: "The two numbers do not match. Type your index or reference number again in both fields." }, 400);
+      return fail(
+        "confirm",
+        `The two numbers (${index} and ${confirmed || "blank"}) do not match. Type your index or reference number again in both fields.`,
+        400,
+      );
     }
     if (!sameClassCode(register.classCode, week.join_code)) {
       await logEvent({ ...base, allowed: false, reason: "bad_class_code" });
-      return json(GENERIC, 400);
+      return fail(
+        "class_code",
+        `The class code "${register.classCode.trim()}" is not right. Check the class code from your lecturer and try again.`,
+        400,
+      );
     }
     const name = cleanName(register.name);
     const key = nameKey(name);
@@ -67,7 +90,11 @@ export async function POST(req: NextRequest) {
     const others = must(await db().from("students").select("name_key").eq("index_number", index), "check index") as { name_key: string }[];
     if (others.some((o) => o.name_key !== key)) {
       await logEvent({ ...base, allowed: false, reason: "name_mismatch" });
-      return json({ error: "taken", message: "This index or reference number is already registered under a different name. If it is yours, ask your lecturer to check it." }, 409);
+      return fail(
+        "taken",
+        `The number ${index} is already registered under a different name. If it is yours, ask your lecturer to check it.`,
+        409,
+      );
     }
     if (!student) {
       const ins = await db().from("students").insert({ class_id: week.class_id, index_number: index, name, name_key: key }).select("index_number, name, name_key").single();
@@ -75,24 +102,20 @@ export async function POST(req: NextRequest) {
       student = ins.data ?? (must(await db().from("students").select("index_number, name, name_key").eq("class_id", week.class_id).eq("index_number", index).single(), "reload student") as typeof student);
       if (student && student.name_key !== key) {
         await logEvent({ ...base, allowed: false, reason: "name_mismatch" });
-        return json({ error: "taken", message: "This index or reference number is already registered under a different name. If it is yours, ask your lecturer to check it." }, 409);
+        return fail(
+          "taken",
+          `The number ${index} is already registered under a different name. If it is yours, ask your lecturer to check it.`,
+          409,
+        );
       }
     }
   }
-  if (!student) return json(GENERIC, 400);
+  if (!student) {
+    return json({ error: "generic", message: "We could not sign you in. Check your index or reference number and try again." }, 400);
+  }
 
   const state = windowState(week, now);
-  // Location is checked whenever activities could be opened: window open, or a time exception (FR-17).
-  if (week.published && (state === "open" || overrides.time)) {
-    const geo = geoCheck(week, overrides, { position, positionError });
-    if (!geo.allowed) {
-      await logEvent({ ...base, allowed: false, reason: geo.reasonCode, position, geo });
-      return json(denial(geo), 403);
-    }
-    await logEvent({ ...base, allowed: true, reason: geo.reasonCode, position, geo });
-  } else {
-    await logEvent({ ...base, allowed: true, reason: `window_${state}`, position });
-  }
+  await logEvent({ ...base, allowed: true, reason: state === "open" ? "ok" : `window_${state}` });
 
   const c = sessionCookie({ c: week.class_id, w: week.id, i: index, exp: sessionExpiryFor(week, overrides, now) });
   const res = json({ status: "ok", name: student.name });

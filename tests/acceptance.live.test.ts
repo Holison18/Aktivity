@@ -104,16 +104,18 @@ describe.skipIf(!LIVE)("acceptance (live Supabase)", () => {
   const S1 = rnd();
   let s1Cookie = "";
 
-  it("FR-02: wrong class code and bad index format give the same generic message", async () => {
-    const bad = await call(routes.login, "/api/s/login", { body: { token: ctx.w1.token, index: "12AB", position: INSIDE } });
-    const wrong = await call(routes.login, "/api/s/login", { body: { token: ctx.w1.token, index: rnd(), position: INSIDE, register: { indexConfirm: "x", name: "A B", classCode: "NOPE" } } });
+  it("FR-02: bad index format and wrong class code show clear hints and remaining attempts", async () => {
+    const bad = await call(routes.login, "/api/s/login", { body: { token: ctx.w1.token, index: "12AB" } });
     expect(bad.status).toBe(400);
-    // index_mismatch is checked first for "x", so test the class code with a matching confirmation:
+    expect(bad.json.message).toContain("12AB");
+    expect(bad.json.message).toContain("7 to 10 digits");
+    expect(bad.json.attemptsRemaining).toBe(9);
+
     const idx = rnd();
-    const wrongCode = await call(routes.login, "/api/s/login", { body: { token: ctx.w1.token, index: idx, position: INSIDE, register: { indexConfirm: idx, name: "Ama Mensah", classCode: "NOPE" } } });
+    const wrongCode = await call(routes.login, "/api/s/login", { body: { token: ctx.w1.token, index: idx, register: { indexConfirm: idx, name: "Ama Mensah", classCode: "NOPE" } } });
     expect(wrongCode.status).toBe(400);
-    expect(wrongCode.json.message).toBe(bad.json.message);
-    expect(wrong.status).toBe(400);
+    expect(wrongCode.json.message).toContain("NOPE");
+    expect(wrongCode.json.attemptsRemaining).toBe(9);
   });
 
   it("AC-1: a registered student inside the radius completes both activities; score with feedback in under 1 s", async () => {
@@ -165,7 +167,7 @@ describe.skipIf(!LIVE)("acceptance (live Supabase)", () => {
     expect(ev.data!.length).toBeGreaterThan(0);
   });
 
-  it("AC-2: a student 500 m outside is denied with the distance on both start and submit", async () => {
+  it("AC-2: a student can sign in without GPS, is denied with distance when starting 500 m outside, and submits cleanly once started inside", async () => {
     const S2 = rnd();
     const r = await register(ctx.w1.token, S2, "Kwame Boateng");
     const cookie = r.cookie!;
@@ -179,18 +181,16 @@ describe.skipIf(!LIVE)("acceptance (live Supabase)", () => {
     expect(low.json.reason).toBe("low_accuracy");
 
     const st = await call(routes.start, "/api/s/start", { cookie, body: { activityId: ctx.a1, position: INSIDE } });
-    const sub = await call(routes.submit, "/api/s/submit", { cookie, body: { activityId: ctx.a1, ticket: st.json.ticket, answers: {}, position: OUTSIDE } });
-    expect(sub.status).toBe(403);
-    expect(sub.json.error).toBe("location");
-    expect(sub.json.reason).toBe("outside");
-    expect(sub.json.distanceM).toBe(500);
+    expect(st.status).toBe(200);
+    const sub = await call(routes.submit, "/api/s/submit", { cookie, body: { activityId: ctx.a1, ticket: st.json.ticket, answers: {} } });
+    expect(sub.status).toBe(200);
 
     const saved = await db().from("attempts").select("id").eq("activity_id", ctx.a1).eq("index_number", S2);
-    expect(saved.data).toHaveLength(0);
+    expect(saved.data).toHaveLength(1);
 
     const log = await db().from("access_events").select("event, allowed, reason, lat, distance_m").eq("index_number", S2).eq("week_id", ctx.w1.id);
     expect(log.data!.some((e) => e.event === "start" && !e.allowed && e.reason === "outside")).toBe(true);
-    expect(log.data!.some((e) => e.event === "submit" && !e.allowed && e.reason === "outside")).toBe(true);
+    expect(log.data!.some((e) => e.event === "submit" && e.allowed)).toBe(true);
     // FR-20: coordinates stored rounded to 4 dp
     for (const e of log.data!) if (e.lat != null) expect(Number(e.lat)).toBe(Math.round(Number(e.lat) * 1e4) / 1e4);
   });
@@ -204,18 +204,18 @@ describe.skipIf(!LIVE)("acceptance (live Supabase)", () => {
     expect(st.text).not.toMatch(/pendrive|categories|cards|view/);
   });
 
-  it("AC-4: a submission 10 s after closing is accepted, one 30 s after is rejected; after the window, no content", async () => {
+  it("AC-4: a submission 30 s after closing is accepted, one 70 s after is rejected; after the window, no content", async () => {
     const st1 = await call(routes.start, "/api/s/start", { cookie: s1Cookie, body: { activityId: ctx.a1, position: INSIDE } });
     const st2 = await call(routes.start, "/api/s/start", { cookie: s1Cookie, body: { activityId: ctx.a2, position: INSIDE } });
     expect(st1.json.attemptNo).toBe(2);
     expect(st2.json.attemptNo).toBe(2);
 
-    await db().from("weeks").update({ closes_at: new Date(Date.now() - 10_000).toISOString() }).eq("id", ctx.w1.id);
-    const ok = await call(routes.submit, "/api/s/submit", { cookie: s1Cookie, body: { activityId: ctx.a1, ticket: st1.json.ticket, answers: {}, position: INSIDE, auto: true } });
+    await db().from("weeks").update({ closes_at: new Date(Date.now() - 30_000).toISOString() }).eq("id", ctx.w1.id);
+    const ok = await call(routes.submit, "/api/s/submit", { cookie: s1Cookie, body: { activityId: ctx.a1, ticket: st1.json.ticket, answers: {}, auto: true } });
     expect(ok.status).toBe(200);
 
-    await db().from("weeks").update({ closes_at: new Date(Date.now() - 30_000).toISOString() }).eq("id", ctx.w1.id);
-    const late = await call(routes.submit, "/api/s/submit", { cookie: s1Cookie, body: { activityId: ctx.a2, ticket: st2.json.ticket, answers: {}, position: INSIDE, auto: true } });
+    await db().from("weeks").update({ closes_at: new Date(Date.now() - 70_000).toISOString() }).eq("id", ctx.w1.id);
+    const late = await call(routes.submit, "/api/s/submit", { cookie: s1Cookie, body: { activityId: ctx.a2, ticket: st2.json.ticket, answers: {}, auto: true } });
     expect(late.status).toBe(403);
 
     // AC-3, after the window: login works (past scores), but start returns no content.
@@ -276,10 +276,16 @@ describe.skipIf(!LIVE)("acceptance (live Supabase)", () => {
     expect(dup.error?.code).toBe("23505");
   });
 
-  it("FR-05: the 11th sign-in attempt for one index in 10 minutes is rate limited", async () => {
+  it("FR-05: the 11th failed sign-in attempt for one index in 10 minutes is rate limited", async () => {
     const idx = rnd();
     let last = 0;
-    for (let i = 0; i < 11; i++) last = (await call(routes.login, "/api/s/login", { body: { token: ctx.w2.token, index: idx } })).status;
+    for (let i = 0; i < 11; i++) {
+      last = (
+        await call(routes.login, "/api/s/login", {
+          body: { token: ctx.w2.token, index: idx, register: { indexConfirm: idx, name: "Ama Mensah", classCode: "WRONG" } },
+        })
+      ).status;
+    }
     expect(last).toBe(429);
   });
 

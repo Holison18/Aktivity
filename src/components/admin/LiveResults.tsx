@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { ResultsPayload } from "@/app/api/admin/results/route";
 import { Stat } from "../ui";
-import { WindowControls } from "./WeekControls";
+import { GeofenceToggle, WindowControls } from "./WeekControls";
 import { ProjectQrButton, type QrTarget } from "./QrProjector";
 import { formatAccra, windowLabel, windowState } from "@/lib/window";
 
@@ -124,6 +124,7 @@ export default function LiveResults({
         <div className="flex flex-wrap gap-2">
           {qrItem && <ProjectQrButton item={qrItem} label="Project QR" variant="dark" />}
           <WindowControls weekId={weekId} compact />
+          {data && <GeofenceToggle weekId={weekId} enabled={data.week.geofence_enabled} compact />}
           <a className="btn btn-secondary btn-sm" href={`/api/admin/export?class=${classId}&week=${weekId}`}>Download Excel</a>
         </div>
       </div>
@@ -137,7 +138,10 @@ export default function LiveResults({
             <Stat value={data.submitted_count} label="Submitted" />
             <Stat value={data.registered_count} label="Registered" />
             <div className="text-sm">
-              <p>{data.week.published ? windowLabel(windowState(data.week, data.serverNow)) : "Draft (not published)"}</p>
+              <p>
+                {data.week.published ? windowLabel(windowState(data.week, data.serverNow)) : "Draft (not published)"} ·{" "}
+                <strong>{data.week.geofence_enabled ? "Geofence ON" : "Take-home (Geofence OFF)"}</strong>
+              </p>
               <p>Closes <strong>{formatAccra(data.week.closes_at)}</strong></p>
               <p aria-live="polite">Updated {updated ? TIME_FMT.format(new Date(updated)) : "…"}</p>
             </div>

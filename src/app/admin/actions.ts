@@ -335,7 +335,7 @@ export async function extendWeek(weekId: string): Promise<ActionResult<{ closes_
   }
 }
 
-/** FR-10: close the week now. Students get the 20 s grace to finish submitting. */
+/** FR-10: close the week now. Students get the 60 s grace to finish submitting. */
 export async function closeWeekNow(weekId: string): Promise<ActionResult> {
   try {
     await requireAdmin();
@@ -345,6 +345,38 @@ export async function closeWeekNow(weekId: string): Promise<ActionResult> {
     must(await db().from("weeks").update({ closes_at }).eq("id", weekId), "close week");
     revalidatePath("/admin", "layout");
     return { ok: true };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
+/** One-click toggle to disable geofencing for take-home assignments or re-enable it for in-class sessions. */
+export async function setWeekGeofence(weekId: string, enabled: boolean): Promise<ActionResult<{ geofence_enabled: boolean }>> {
+  try {
+    await requireAdmin();
+    const id = z.uuid().parse(weekId);
+    const next = z.boolean().parse(enabled);
+    if (!next) {
+      must(await db().from("weeks").update({ geofence_enabled: false }).eq("id", id), "turn geofence off");
+      revalidatePath("/admin", "layout");
+      return { ok: true, geofence_enabled: false };
+    }
+    const w = must(
+      await db().from("weeks").select("center_lat, center_lng, classes!inner(default_lat, default_lng)").eq("id", id).single(),
+      "load week",
+    ) as unknown as {
+      center_lat: number | null;
+      center_lng: number | null;
+      classes: { default_lat: number | null; default_lng: number | null };
+    };
+    const lat = w.center_lat ?? w.classes.default_lat;
+    const lng = w.center_lng ?? w.classes.default_lng;
+    if (lat == null || lng == null) {
+      return { ok: false, error: "Set a classroom location under Edit schedule & geofence before turning geofencing on." };
+    }
+    must(await db().from("weeks").update({ geofence_enabled: true, center_lat: lat, center_lng: lng }).eq("id", id), "turn geofence on");
+    revalidatePath("/admin", "layout");
+    return { ok: true, geofence_enabled: true };
   } catch (e) {
     return fail(e);
   }

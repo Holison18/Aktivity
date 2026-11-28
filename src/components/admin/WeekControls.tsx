@@ -1,7 +1,7 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { closeWeekNow, deleteActivity, deleteClass, deleteWeek, duplicateWeek, extendWeek, regenerateLink } from "@/app/admin/actions";
+import { closeWeekNow, deleteActivity, deleteClass, deleteWeek, duplicateWeek, extendWeek, regenerateLink, setWeekGeofence } from "@/app/admin/actions";
 import { useAction } from "./useAction";
 import { CopyButton } from "./bits";
 import { InlineWeekQr, type QrTarget } from "./QrProjector";
@@ -40,13 +40,56 @@ export function WindowControls({ weekId, compact = false }: { weekId: string; co
         <button className="btn btn-primary btn-sm" disabled={pending} onClick={() => run(() => extendWeek(weekId), { success: compact ? undefined : "Closing time extended by 10 minutes." })}>Extend +10 min</button>
         {confirmClose ? (
           <>
-            <button className="btn btn-danger btn-sm" disabled={pending} onClick={() => run(() => closeWeekNow(weekId), { success: "Week closed. Open attempts have 20 seconds to arrive.", onOk: () => setConfirmClose(false) })}>Yes, close now</button>
+            <button className="btn btn-danger btn-sm" disabled={pending} onClick={() => run(() => closeWeekNow(weekId), { success: "Week closed. Open attempts have 60 seconds to arrive.", onOk: () => setConfirmClose(false) })}>Yes, close now</button>
             <button className="btn-link text-sm" onClick={() => setConfirmClose(false)}>Cancel</button>
           </>
         ) : (
           <button className="btn btn-secondary btn-sm" onClick={() => setConfirmClose(true)}>Close now</button>
         )}
       </div>
+      {feedback}
+    </div>
+  );
+}
+
+/** One-click toggle between in-class (geofencing ON) and take-home (geofencing OFF). */
+export function GeofenceToggle({
+  weekId,
+  enabled,
+  compact = false,
+}: {
+  weekId: string;
+  enabled: boolean;
+  compact?: boolean;
+}) {
+  const { run, pending, feedback } = useAction();
+  const next = !enabled;
+  const label = compact
+    ? enabled
+      ? "Turn geofencing off"
+      : "Turn geofencing on"
+    : enabled
+      ? "Turn geofencing off (take-home)"
+      : "Turn geofencing on (in-class)";
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        className={enabled ? "btn btn-secondary btn-sm" : "btn btn-outline-brand btn-sm"}
+        disabled={pending}
+        aria-busy={pending}
+        onClick={() =>
+          run(() => setWeekGeofence(weekId, next), {
+            success: compact
+              ? undefined
+              : next
+                ? "Geofencing turned on. Students must be inside the class area to start."
+                : "Geofencing turned off. Students can take this activity from anywhere (take-home mode).",
+          })
+        }
+      >
+        {pending ? "Updating…" : label}
+      </button>
       {feedback}
     </div>
   );

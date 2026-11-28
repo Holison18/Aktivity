@@ -85,9 +85,10 @@ describe("time window (FR-07 to FR-11)", () => {
     expect(canStart(week, closes + 1000)).toBe(false);
     expect(canStart({ ...week, published: false }, opens + 1000)).toBe(false);
   });
-  it("accepts a submission 10 s after close and rejects one at 30 s (FR-09, AC-4)", () => {
+  it("accepts a submission within the 60 s grace window and rejects after it (FR-09, AC-4)", () => {
     expect(canSubmit(week, closes + 10_000)).toBe(true);
-    expect(canSubmit(week, closes + 30_000)).toBe(false);
+    expect(canSubmit(week, closes + 45_000)).toBe(true);
+    expect(canSubmit(week, closes + 65_000)).toBe(false);
     expect(canSubmit(week, closes + SUBMIT_GRACE_MS - 1)).toBe(true);
     expect(canSubmit(week, closes + SUBMIT_GRACE_MS)).toBe(false);
     expect(canSubmit(week, opens - 1)).toBe(false);

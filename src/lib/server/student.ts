@@ -115,33 +115,77 @@ export async function logEvent(e: AccessEvent): Promise<void> {
   if (res.error) console.error("access_events insert failed:", res.error.message);
 }
 
+/** Login reasons that count as failed attempts toward the per-index rate limit. */
+export const LOGIN_FAILURE_REASONS = ["bad_index_format", "index_mismatch", "bad_class_code", "name_mismatch"] as const;
+
+export type RateLimitStatus = {
+  limited: boolean;
+  byIndex: number;
+  byIp: number;
+  limit: number;
+  remaining: number;
+};
+
+/** Formats the remaining-attempts notice after one more failed login attempt. */
+export function attemptsRemainingNote(usedBefore: number, limit = RATE_PER_INDEX): { remaining: number; note: string } {
+  const remaining = Math.max(0, limit - (usedBefore + 1));
+  if (remaining === 0) {
+    return { remaining: 0, note: "You have 0 attempts remaining. Wait 10 minutes before trying again." };
+  }
+  return {
+    remaining,
+    note: `You have ${remaining} ${remaining === 1 ? "attempt" : "attempts"} remaining before a 10-minute wait.`,
+  };
+}
+
 /** Login rate limit (FR-05), counted from the access log so it works across serverless instances. */
-export async function isRateLimited(index: string, ipHash: string | null): Promise<boolean> {
+export async function loginRateLimit(index: string, ipHash: string | null): Promise<RateLimitStatus> {
   const since = new Date(Date.now() - RATE_WINDOW_MS).toISOString();
-  const byIndex = db().from("access_events").select("id", { count: "exact", head: true }).eq("event", "login").eq("index_number", index).gte("created_at", since);
-  const byIp = ipHash
+  const byIndexQ = db()
+    .from("access_events")
+    .select("id", { count: "exact", head: true })
+    .eq("event", "login")
+    .eq("index_number", index)
+    .in("reason", [...LOGIN_FAILURE_REASONS])
+    .gte("created_at", since);
+  const byIpQ = ipHash
     ? db().from("access_events").select("id", { count: "exact", head: true }).eq("event", "login").eq("ip_hash", ipHash).gte("created_at", since)
     : null;
-  const [a, b] = await Promise.all([byIndex, byIp]);
-  return (a.count ?? 0) >= RATE_PER_INDEX || (b?.count ?? 0) >= RATE_PER_IP;
+  const [a, b] = await Promise.all([byIndexQ, byIpQ]);
+  const byIndex = a.count ?? 0;
+  const byIp = b?.count ?? 0;
+  return {
+    limited: byIndex >= RATE_PER_INDEX || byIp >= RATE_PER_IP,
+    byIndex,
+    byIp,
+    limit: RATE_PER_INDEX,
+    remaining: Math.max(0, RATE_PER_INDEX - byIndex),
+  };
+}
+
+export async function isRateLimited(index: string, ipHash: string | null): Promise<boolean> {
+  return (await loginRateLimit(index, ipHash)).limited;
 }
 
 // ------------------------------------------------------------------ session
+
+/** Extra time after closing that a student session stays valid (covers submit grace + score review, FR-11). */
+export const POST_CLOSE_SESSION_MS = 30 * 60_000;
 
 /** Server-side validity: the signed expiry, extended if the admin later extended the window (FR-10). */
 export function sessionValidUntil(s: StudentSession, week: WeekRow, overrides: Overrides): number {
   return Math.max(
     s.exp,
-    Date.parse(week.closes_at) + SUBMIT_GRACE_MS,
-    overrides.time ? Date.parse(overrides.time.expires_at) : 0,
+    Date.parse(week.closes_at) + POST_CLOSE_SESSION_MS,
+    overrides.time ? Date.parse(overrides.time.expires_at) + SUBMIT_GRACE_MS : 0,
   );
 }
 
-/** Session expiry for a fresh login (FR-04): when the window closes, or 30 min when viewing scores after close. */
+/** Session expiry for a fresh login (FR-04): closing + 30 min (covers auto-submit grace and viewing scores). */
 export function sessionExpiryFor(week: WeekRow, overrides: Overrides, now: number): number {
-  const close = Date.parse(week.closes_at) + SUBMIT_GRACE_MS;
-  const t = overrides.time ? Date.parse(overrides.time.expires_at) : 0;
-  return Math.max(close, t, now >= close ? now + 30 * 60_000 : 0);
+  const close = Date.parse(week.closes_at) + POST_CLOSE_SESSION_MS;
+  const t = overrides.time ? Date.parse(overrides.time.expires_at) + SUBMIT_GRACE_MS : 0;
+  return Math.max(close, t, now + POST_CLOSE_SESSION_MS);
 }
 
 export function sessionCookie(s: StudentSession) {

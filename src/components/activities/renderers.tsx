@@ -2,7 +2,69 @@
 // Student renderers, one per activity type (NF-13). They receive only the public view (no answer key)
 // and produce an answers object matching the type's answers schema on the server.
 // Interaction is tap/keyboard based: every choice is a button, so no drag-and-drop is needed (UI-14).
-import { useId, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+
+const BLOCKED_INPUT_TYPES = new Set(["insertFromPaste", "insertFromPasteAsQuotation", "insertFromDrop", "insertFromYank"]);
+
+/** Blocks copy, cut, paste, and drag-drop in typing boxes so students type answers directly. */
+function useNoCopyPaste() {
+  const [blockedId, setBlockedId] = useState<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const flag = useCallback((id: string) => {
+    setBlockedId(id);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => setBlockedId(null), 4000);
+  }, []);
+
+  const clear = useCallback((id: string) => {
+    setBlockedId((cur) => (cur === id ? null : cur));
+  }, []);
+
+  const guardProps = (id: string) => ({
+    onPaste: (e: ClipboardEvent<HTMLElement>) => {
+      e.preventDefault();
+      flag(id);
+    },
+    onCopy: (e: ClipboardEvent<HTMLElement>) => {
+      e.preventDefault();
+      flag(id);
+    },
+    onCut: (e: ClipboardEvent<HTMLElement>) => {
+      e.preventDefault();
+      flag(id);
+    },
+    onDrop: (e: DragEvent<HTMLElement>) => {
+      e.preventDefault();
+      flag(id);
+    },
+    onDragOver: (e: DragEvent<HTMLElement>) => {
+      e.preventDefault();
+    },
+    onBeforeInput: (e: FormEvent<HTMLElement>) => {
+      const inputType = (e.nativeEvent as InputEvent | undefined)?.inputType;
+      if (inputType && BLOCKED_INPUT_TYPES.has(inputType)) {
+        e.preventDefault();
+        flag(id);
+      }
+    },
+    onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
+      const k = e.key.toLowerCase();
+      if (((e.ctrlKey || e.metaKey) && (k === "v" || k === "c" || k === "x")) || (e.shiftKey && e.key === "Insert")) {
+        e.preventDefault();
+        flag(id);
+      }
+    },
+  });
+
+  return { blockedId, clear, guardProps };
+}
 
 type Opt = { id: string; label: string };
 
@@ -99,6 +161,7 @@ const words = (s?: string) => String(s ?? "").trim().split(/\s+/).filter(Boolean
 
 function Rating({ view, value, onChange }: RendererProps<RatingView, RatingValue>) {
   const uid = useId();
+  const { blockedId, clear, guardProps } = useNoCopyPaste();
   const ratings = value.ratings ?? {};
   const scale = Array.from({ length: view.scaleMax }, (_, i) => ({ id: String(i + 1), label: String(i + 1) }));
   const set = (id: string, patch: { habit?: string; L?: number; I?: number }) => onChange({ ...value, ratings: { ...ratings, [id]: { ...ratings[id], ...patch } } });
@@ -146,9 +209,23 @@ function Rating({ view, value, onChange }: RendererProps<RatingView, RatingValue
         {view.justification && (
           <div>
             <label className="field-label" htmlFor={`${uid}-justification`}>{view.justification.prompt}</label>
-            <textarea id={`${uid}-justification`} className="field" value={value.justification ?? ""} onChange={(e) => onChange({ ...value, justification: e.target.value })} />
+            <textarea
+              id={`${uid}-justification`}
+              className="field"
+              value={value.justification ?? ""}
+              onChange={(e) => {
+                clear("justification");
+                onChange({ ...value, justification: e.target.value });
+              }}
+              {...guardProps("justification")}
+            />
+            {blockedId === "justification" && (
+              <p className="mt-1.5 text-sm font-medium text-bad" role="alert">
+                Copy and paste is disabled here. Please type your answer directly.
+              </p>
+            )}
             <p className="text-sm mt-1" aria-live="polite">
-              <strong>{words(value.justification)}</strong> of {view.justification.minWords} words
+              <strong>{words(value.justification)}</strong> of {view.justification.minWords} words · Type directly (copy &amp; paste disabled)
             </p>
           </div>
         )}
@@ -171,6 +248,7 @@ type CalcValue = { calc?: Record<string, string>; pairs?: Record<string, string>
 
 function CalcChoice({ view, value, onChange }: RendererProps<CalcView, CalcValue>) {
   const uid = useId();
+  const { blockedId, clear, guardProps } = useNoCopyPaste();
   const calc = value.calc ?? {};
   const pairs = value.pairs ?? {};
   let n = 0;
@@ -187,12 +265,21 @@ function CalcChoice({ view, value, onChange }: RendererProps<CalcView, CalcValue
                   className="field max-w-[14rem] tabular-nums"
                   inputMode="decimal"
                   autoComplete="off"
-                  placeholder="Your answer"
+                  placeholder="Type your answer"
                   value={calc[q.id] ?? ""}
-                  onChange={(e) => onChange({ ...value, calc: { ...calc, [q.id]: e.target.value } })}
+                  onChange={(e) => {
+                    clear(q.id);
+                    onChange({ ...value, calc: { ...calc, [q.id]: e.target.value } });
+                  }}
+                  {...guardProps(q.id)}
                 />
                 {q.unit && <span className="text-ink">{q.unit}</span>}
               </div>
+              {blockedId === q.id && (
+                <p className="mt-1.5 text-sm font-medium text-bad" role="alert">
+                  Copy and paste is disabled here. Please type your answer directly.
+                </p>
+              )}
             </Item>
           ))}
         </ol>
@@ -229,8 +316,12 @@ type ShortAnswerValue = { responses?: Record<string, string> };
 
 function ShortAnswer({ view, value, onChange }: RendererProps<ShortAnswerView, ShortAnswerValue>) {
   const uid = useId();
+  const { blockedId, clear, guardProps } = useNoCopyPaste();
   const responses = value.responses ?? {};
-  const set = (id: string, text: string) => onChange({ ...value, responses: { ...responses, [id]: text } });
+  const set = (id: string, text: string) => {
+    clear(id);
+    onChange({ ...value, responses: { ...responses, [id]: text } });
+  };
 
   return (
     <ol className="space-y-3">
@@ -250,6 +341,7 @@ function ShortAnswer({ view, value, onChange }: RendererProps<ShortAnswerView, S
                   placeholder={q.placeholder || "Write your answer…"}
                   value={val}
                   onChange={(e) => set(q.id, e.target.value)}
+                  {...guardProps(q.id)}
                 />
               ) : (
                 <input
@@ -260,13 +352,23 @@ function ShortAnswer({ view, value, onChange }: RendererProps<ShortAnswerView, S
                   placeholder={q.placeholder || "Your answer"}
                   value={val}
                   onChange={(e) => set(q.id, e.target.value)}
+                  {...guardProps(q.id)}
                 />
               )}
-              {q.minWords > 0 && (
-                <p className="text-sm mt-1" aria-live="polite">
-                  <strong>{words(val)}</strong> of {q.minWords} words
+              {blockedId === q.id && (
+                <p className="mt-1.5 text-sm font-medium text-bad" role="alert">
+                  Copy and paste is disabled here. Please type your answer directly.
                 </p>
               )}
+              <p className="text-sm text-muted mt-1" aria-live="polite">
+                {q.minWords > 0 ? (
+                  <>
+                    <strong className="text-ink">{words(val)}</strong> of {q.minWords} words · Type directly (copy &amp; paste disabled)
+                  </>
+                ) : (
+                  "Type your answer directly (copy & paste disabled)"
+                )}
+              </p>
             </div>
           </Item>
         );

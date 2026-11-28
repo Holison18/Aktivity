@@ -55,7 +55,7 @@ export function buildClassQrItems(
 
 export type ResultsPayload = {
   serverNow: number;
-  week: { id: string; class_id: string; number: number; title: string; opens_at: string; closes_at: string; published: boolean };
+  week: { id: string; class_id: string; number: number; title: string; opens_at: string; closes_at: string; published: boolean; geofence_enabled: boolean };
   activities: (ActivityMeta & { type: string; max_attempts: number })[];
   rows: { index_number: string; name: string; started: boolean; results: Record<string, Best>; total: number; max: number; pct: number | null; flagged: boolean }[];
   started_count: number;

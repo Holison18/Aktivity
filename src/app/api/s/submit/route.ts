@@ -1,11 +1,11 @@
-// Submit an attempt. Ordered checks (SRS 7): session -> window (+20 s grace) -> attempts -> location.
-// Anyone outside the geofence radius (without an exception) is blocked from submitting.
+// Submit an attempt. Ordered checks: session -> window (+60 s grace) -> attempts.
+// Location was already verified on /api/s/start so submissions (including auto-submit) always grade and save cleanly.
 // Idempotent: a retry or double tap with the same ticket returns the saved result (NF-11).
 import type { NextRequest } from "next/server";
 import { json, readBody, SESSION_ENDED } from "@/lib/server/http";
 import { submitBody } from "@/lib/server/schemas";
 import { db, must } from "@/lib/supabase/service";
-import { activeOverrides, denial, geoCheck, logEvent, requestMeta, sessionValidUntil, verifyStudentCookie, weekById } from "@/lib/server/student";
+import { activeOverrides, logEvent, requestMeta, sessionValidUntil, verifyStudentCookie, weekById } from "@/lib/server/student";
 import { canSubmit } from "@/lib/window";
 import { attemptsLeft, bestScore, submissionDecision } from "@/lib/attempts";
 import { scoreSubmission } from "@/lib/activities/registry";
@@ -76,7 +76,7 @@ export async function POST(req: NextRequest) {
   const decision = submissionDecision(ticket.n, mine.map((m) => m.attempt_no), act.max_attempts);
   if (decision === "duplicate") return reply(mine.find((m) => m.attempt_no === ticket.n)!, mine, true);
 
-  // AR-2 window, with 20 s grace after closing (FR-09, AC-4)
+  // AR-2 window, with 60 s grace after closing (FR-09, AC-4)
   if (!canSubmit(week, now, !!overrides.time)) {
     await logEvent({ ...base, allowed: false, reason: "window_closed", position: body.data.position });
     return json({ error: "window", message: "The week closed before your answers arrived. Your earlier scores still count." }, 403);
@@ -88,13 +88,6 @@ export async function POST(req: NextRequest) {
     return json({ error: "attempts", message: "You have no attempts left on this activity. Your best score counts." }, 409);
   }
 
-  // AR-3 location: re-checked on submit; block submissions outside the allowed radius.
-  const geo = geoCheck(week, overrides, body.data);
-  if (!geo.allowed) {
-    await logEvent({ ...base, allowed: false, reason: geo.reasonCode, position: body.data.position, geo });
-    return json(denial(geo), 403);
-  }
-
   const { answers, result } = scoreSubmission(act.type, act.config, act.answer_key, body.data.answers, {
     index: student.index_number,
     reveal: ticket.n >= act.max_attempts,
@@ -102,7 +95,7 @@ export async function POST(req: NextRequest) {
 
   // Write the attempt and access log concurrently instead of serially.
   const [, ins] = await Promise.all([
-    logEvent({ ...base, allowed: true, reason: geo.reasonCode, position: body.data.position, geo }),
+    logEvent({ ...base, allowed: true, reason: body.data.auto ? "auto_submit" : "ok", position: body.data.position }),
     db().from("attempts").insert({
       activity_id: act.id,
       class_id: week.class_id,

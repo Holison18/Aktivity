@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { denial, geoCheck, sessionExpiryFor, sessionValidUntil, type WeekRow } from "@/lib/server/student";
+import { attemptsRemainingNote, denial, geoCheck, POST_CLOSE_SESSION_MS, sessionExpiryFor, sessionValidUntil, type WeekRow } from "@/lib/server/student";
 import { SUBMIT_GRACE_MS } from "@/lib/window";
 import { totals, bestFromAttempts } from "@/lib/results";
 
@@ -12,22 +12,43 @@ const close = Date.parse(week.closes_at);
 const none = { time: null, geofence: null };
 
 describe("session expiry (FR-04)", () => {
-  it("expires when the window closes (plus the 20 s submit grace)", () => {
-    expect(sessionExpiryFor(week, none, Date.parse("2026-11-27T08:30:00Z"))).toBe(close + SUBMIT_GRACE_MS);
+  it("stays valid for 30 minutes past closing (covering auto-submit grace and score review)", () => {
+    expect(sessionExpiryFor(week, none, Date.parse("2026-11-27T08:30:00Z"))).toBe(close + POST_CLOSE_SESSION_MS);
   });
   it("gives 30 minutes to view scores after the window closed (FR-11)", () => {
     const now = close + 3_600_000;
-    expect(sessionExpiryFor(week, none, now)).toBe(now + 30 * 60_000);
+    expect(sessionExpiryFor(week, none, now)).toBe(now + POST_CLOSE_SESSION_MS);
   });
-  it("follows a time exception that ends later", () => {
+  it("follows a time exception that ends later (plus submit grace)", () => {
     const later = "2026-11-27T12:00:00.000Z";
-    expect(sessionExpiryFor(week, { time: { expires_at: later }, geofence: null }, close - 1000)).toBe(Date.parse(later));
+    expect(sessionExpiryFor(week, { time: { expires_at: later }, geofence: null }, close - 1000)).toBe(Date.parse(later) + SUBMIT_GRACE_MS);
   });
   it("stays valid after the admin extends the window (FR-10)", () => {
-    const s = { c: "c", w: "w", i: "1234567", exp: close + SUBMIT_GRACE_MS };
+    const s = { c: "c", w: "w", i: "1234567", exp: close + POST_CLOSE_SESSION_MS };
     const extended = { ...week, closes_at: new Date(close + 600_000).toISOString() };
-    expect(sessionValidUntil(s, extended, none)).toBe(close + 600_000 + SUBMIT_GRACE_MS);
-    expect(sessionValidUntil(s, week, none)).toBe(close + SUBMIT_GRACE_MS);
+    expect(sessionValidUntil(s, extended, none)).toBe(close + 600_000 + POST_CLOSE_SESSION_MS);
+    expect(sessionValidUntil(s, week, none)).toBe(close + POST_CLOSE_SESSION_MS);
+  });
+});
+
+describe("login attempts remaining message", () => {
+  it("counts down clearly from 9 to 0 attempts remaining", () => {
+    expect(attemptsRemainingNote(0, 10)).toEqual({
+      remaining: 9,
+      note: "You have 9 attempts remaining before a 10-minute wait.",
+    });
+    expect(attemptsRemainingNote(1, 10)).toEqual({
+      remaining: 8,
+      note: "You have 8 attempts remaining before a 10-minute wait.",
+    });
+    expect(attemptsRemainingNote(8, 10)).toEqual({
+      remaining: 1,
+      note: "You have 1 attempt remaining before a 10-minute wait.",
+    });
+    expect(attemptsRemainingNote(9, 10)).toEqual({
+      remaining: 0,
+      note: "You have 0 attempts remaining. Wait 10 minutes before trying again.",
+    });
   });
 });
 
