@@ -32,11 +32,40 @@ export function canStart(week: WindowWeek, now: number, timeOverride = false): b
   return timeOverride || windowState(week, now) === "open";
 }
 
-/** True when a submission is accepted: open, or within the 20 s grace after closing, or a time exception. */
+/** True when a submission is accepted: open, or within the 60 s grace after closing, or a time exception. */
 export function canSubmit(week: WindowWeek, now: number, timeOverride = false): boolean {
   if (!week.published) return false;
   if (timeOverride) return true;
   return now >= ms(week.opens_at) && now < ms(week.closes_at) + SUBMIT_GRACE_MS;
+}
+
+/**
+ * Effective deadline for a started attempt: the earlier of (startedAt + timeLimitMinutes)
+ * and the week's closing time (or time override). When timeLimitMinutes is null, uses weekClosesAtMs.
+ */
+export function attemptDeadlineMs(
+  startedAtMs: number,
+  timeLimitMinutes: number | null | undefined,
+  weekClosesAtMs: number,
+): number {
+  if (!timeLimitMinutes || timeLimitMinutes <= 0) return weekClosesAtMs;
+  return Math.min(startedAtMs + timeLimitMinutes * 60_000, weekClosesAtMs);
+}
+
+/**
+ * True when a submission is within both the week window and the activity's personal time limit
+ * (each with the 60 s submit grace).
+ */
+export function canSubmitAttempt(
+  week: WindowWeek,
+  now: number,
+  startedAtMs: number,
+  timeLimitMinutes: number | null | undefined,
+  timeOverride = false,
+): boolean {
+  if (!canSubmit(week, now, timeOverride)) return false;
+  if (!timeLimitMinutes || timeLimitMinutes <= 0) return true;
+  return now < startedAtMs + timeLimitMinutes * 60_000 + SUBMIT_GRACE_MS;
 }
 
 /** New closing time after the admin presses "Extend +10 min" n times (FR-10). */

@@ -11,7 +11,7 @@ import { RENDERERS } from "../activities/renderers";
 import { Busy, Plus } from "../ui";
 import type { Template } from "@/lib/activities/types";
 
-type Initial = { type: string; title: string; instructions: string; max_attempts: number; config: unknown; answer_key: unknown } | null;
+type Initial = { type: string; title: string; instructions: string; max_attempts: number; time_limit_minutes?: number | null; config: unknown; answer_key: unknown } | null;
 
 type PartDraft = {
   id: string;
@@ -77,6 +77,7 @@ export default function ActivityBuilder({ weekId, position, initial, templates, 
   const [title, setTitle] = useState(start.title);
   const [instructions, setInstructions] = useState(start.instructions);
   const [maxAttempts, setMaxAttempts] = useState(String(start.max_attempts));
+  const [timeLimitMinutes, setTimeLimitMinutes] = useState(initial?.time_limit_minutes != null ? String(initial.time_limit_minutes) : "");
   const [parts, setParts] = useState<PartDraft[]>(() => hydrateParts(initial, templates[0], types));
   const [previewIndex, setPreviewIndex] = useState("1234567");
   const [preview, setPreview] = useState<{ type: string; view: unknown; maxScore: number } | null>(null);
@@ -311,7 +312,7 @@ export default function ActivityBuilder({ weekId, position, initial, templates, 
           </div>
         </div>
 
-        <div className="grid gap-4 sm:grid-cols-[2fr_1fr]">
+        <div className="grid gap-4 sm:grid-cols-[2fr_1fr_1fr]">
           <div>
             <label className="field-label" htmlFor="a-title">Activity title</label>
             <input id="a-title" className="field" value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -320,7 +321,21 @@ export default function ActivityBuilder({ weekId, position, initial, templates, 
             <label className="field-label" htmlFor="a-att">Attempts allowed</label>
             <input id="a-att" className="field" inputMode="numeric" value={maxAttempts} onChange={(e) => setMaxAttempts(e.target.value)} />
           </div>
+          <div>
+            <label className="field-label" htmlFor="a-limit">Time limit (min)</label>
+            <input
+              id="a-limit"
+              className="field"
+              inputMode="numeric"
+              placeholder="No limit"
+              value={timeLimitMinutes}
+              onChange={(e) => setTimeLimitMinutes(e.target.value)}
+            />
+          </div>
         </div>
+        <p className="text-xs text-muted -mt-4">
+          Optional time limit (1–480 min): countdown starts when each student clicks <strong>Start</strong> and auto-submits when time runs out, even if the week stays open. Leave blank to use the week&apos;s closing time.
+        </p>
         <div>
           <label className="field-label" htmlFor="a-ins">Overall instructions</label>
           <textarea id="a-ins" className="field" value={instructions} onChange={(e) => setInstructions(e.target.value)} />
@@ -475,7 +490,16 @@ export default function ActivityBuilder({ weekId, position, initial, templates, 
               const payload = buildPayload();
               if (!payload) return;
               run(
-                () => saveActivity({ week_id: weekId, position, title, instructions, max_attempts: Number(maxAttempts), ...payload }),
+                () =>
+                  saveActivity({
+                    week_id: weekId,
+                    position,
+                    title,
+                    instructions,
+                    max_attempts: Number(maxAttempts),
+                    time_limit_minutes: timeLimitMinutes.trim() === "" ? null : Number(timeLimitMinutes),
+                    ...payload,
+                  }),
                 { onOk: () => router.push(`/admin/weeks/${weekId}`) },
               );
             }}

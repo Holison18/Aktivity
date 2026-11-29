@@ -158,6 +158,42 @@ describe("calculation and choice scorer (FR-26)", () => {
     const r2 = scoreSubmission("calc_choice", passwordTemplate.config, passwordTemplate.answer_key, {}, ctx(true)).result;
     expect(r2.sections.flatMap((s) => s.items).every((i) => !!i.expected)).toBe(true);
   });
+  it("supports 4-option multiple-choice questions with per-student option shuffling", () => {
+    const cfg = {
+      numeric: [],
+      pairs: [
+        {
+          id: "mc1",
+          prompt: "A confident but false output from an AI model is called:",
+          options: [
+            { id: "a", text: "Hallucination" },
+            { id: "b", text: "Peer review" },
+            { id: "c", text: "Plagiarism" },
+            { id: "d", text: "Metadata" },
+          ],
+          shuffle: true,
+        },
+      ],
+    };
+    const key = {
+      numeric: {},
+      pairs: { mc1: { correct: "a", points: 1, why: "AI fabrications are hallucinations." } },
+    };
+    expect(parseActivity("calc_choice", cfg, key).maxScore).toBe(1);
+    const v1 = publicView("calc_choice", cfg, "1111111") as { pairs: { options: { id: string; text: string }[] }[] };
+    const v1Again = publicView("calc_choice", cfg, "1111111") as { pairs: { options: { id: string; text: string }[] }[] };
+    expect(v1.pairs[0].options).toHaveLength(4);
+    expect(v1.pairs[0].options).toEqual(v1Again.pairs[0].options);
+
+    const ok = scoreSubmission("calc_choice", cfg, key, { pairs: { mc1: "a" } }, ctx(true)).result;
+    expect(ok.score).toBe(1);
+    expect(ok.sections[0].items[0].given).toBe("Hallucination");
+    expect(ok.sections[0].items[0].expected).toBe("Hallucination");
+
+    const bad = scoreSubmission("calc_choice", cfg, key, { pairs: { mc1: "c" } }, ctx(false)).result;
+    expect(bad.score).toBe(0);
+    expect(bad.sections[0].items[0].given).toBe("Plagiarism");
+  });
 });
 
 it("every registered type has the full module contract (NF-13)", () => {

@@ -1,10 +1,79 @@
 "use client";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { closeWeekNow, deleteActivity, deleteClass, deleteWeek, duplicateWeek, extendWeek, regenerateLink, setWeekGeofence } from "@/app/admin/actions";
+import { closeWeekNow, deleteActivity, deleteClass, deleteWeek, duplicateWeek, extendWeek, regenerateLink, renameWeek, setWeekGeofence } from "@/app/admin/actions";
 import { useAction } from "./useAction";
 import { CopyButton } from "./bits";
 import { InlineWeekQr, type QrTarget } from "./QrProjector";
+
+/** Inline week title with a direct Rename button so duplicated weeks can be renamed immediately. */
+export function WeekTitleEditor({ weekId, title }: { weekId: string; title: string }) {
+  const { run, pending, feedback } = useAction();
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(title);
+
+  if (editing) {
+    return (
+      <form
+        className="space-y-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          run(() => renameWeek(weekId, draft), {
+            success: "Week title updated.",
+            onOk: () => setEditing(false),
+          });
+        }}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="sr-only" htmlFor="week-rename-input">Week title</label>
+          <input
+            id="week-rename-input"
+            className="field max-w-xl text-xl font-medium"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            maxLength={160}
+            required
+            autoFocus
+          />
+          <button className="btn btn-primary btn-sm" disabled={pending || !draft.trim()}>
+            {pending ? "Saving…" : "Save"}
+          </button>
+          <button
+            type="button"
+            className="btn-link text-sm"
+            disabled={pending}
+            onClick={() => {
+              setDraft(title);
+              setEditing(false);
+            }}
+          >
+            Cancel
+          </button>
+        </div>
+        {feedback}
+      </form>
+    );
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-baseline gap-3">
+        <h1 className="display text-4xl sm:text-5xl">{title}</h1>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm shrink-0"
+          onClick={() => {
+            setDraft(title);
+            setEditing(true);
+          }}
+        >
+          Rename
+        </button>
+      </div>
+      {feedback}
+    </div>
+  );
+}
 
 /** Week link with Copy, inline QR code + fullscreen projector, and Regenerate (FR-29). */
 export function WeekLink({ weekId, url, qr }: { weekId: string; url: string; qr?: QrTarget }) {

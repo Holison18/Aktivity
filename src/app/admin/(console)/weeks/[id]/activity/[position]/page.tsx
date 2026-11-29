@@ -15,11 +15,11 @@ export default async function ActivityPage(props: PageProps<"/admin/weeks/[id]/a
 
   const [weekRes, actRes] = await Promise.all([
     db().from("weeks").select("id, number, title").eq("id", id).maybeSingle(),
-    db().from("activities").select("id, type, title, instructions, max_attempts, config, answer_key").eq("week_id", id).eq("position", pos).maybeSingle(),
+    db().from("activities").select("id, type, title, instructions, max_attempts, time_limit_minutes, config, answer_key").eq("week_id", id).eq("position", pos).maybeSingle(),
   ]);
   const week = must(weekRes, "load week") as { id: string; number: number; title: string } | null;
   if (!week) notFound();
-  const act = must(actRes, "load activity") as { id: string; type: string; title: string; instructions: string; max_attempts: number; config: unknown; answer_key: unknown } | null;
+  const act = must(actRes, "load activity") as { id: string; type: string; title: string; instructions: string; max_attempts: number; time_limit_minutes: number | null; config: unknown; answer_key: unknown } | null;
   const used = act ? (await db().from("attempts").select("id", { count: "exact", head: true }).eq("activity_id", act.id)).count ?? 0 : 0;
 
   return (

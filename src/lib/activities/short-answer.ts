@@ -14,6 +14,8 @@ export const shortAnswerConfig = z.object({
         multiline: z.boolean().default(false),
         hint: z.string().max(200).default(""),
         minWords: z.number().int().min(0).max(500).default(0),
+        /** When true, permits pasting into this specific field (e.g. a DOI or URL). Defaults to false (typing only). */
+        allowPaste: z.boolean().default(false),
       }),
     )
     .min(1)
@@ -82,6 +84,7 @@ export const shortAnswer: ActivityType<C, K, A> = {
         multiline: q.multiline,
         hint: q.hint,
         minWords: q.minWords,
+        allowPaste: q.allowPaste,
       })),
     };
   },

@@ -25,7 +25,7 @@ type WeekData = {
   serverNow: number;
   student: { index: string; name: string };
   week: { id: string; number: number; title: string; opensAt: string; closesAt: string; state: WeekProps["state"]; geofenceEnabled: boolean; maxAccuracyM: number };
-  activities: { id: string; position: number; title: string; type: string; maxScore: number; maxAttempts: number; attemptsUsed: number; attemptsLeft: number; best: number | null; flagged: boolean; status: string }[];
+  activities: { id: string; position: number; title: string; type: string; maxScore: number; maxAttempts: number; timeLimitMinutes: number | null; attemptsUsed: number; attemptsLeft: number; best: number | null; flagged: boolean; status: string }[];
   past: { week: number; weekTitle: string; title: string; best: number; max: number }[];
 };
 
@@ -33,6 +33,8 @@ type Started = {
   activity: { id: string; type: string; title: string; instructions: string; maxScore: number; view: unknown };
   attemptNo: number;
   maxAttempts: number;
+  timeLimitMinutes: number | null;
+  expiresAt: string;
   ticket: string;
 };
 
@@ -229,6 +231,13 @@ export default function StudentApp(props: WeekProps) {
   }
 
   function onStart(activityId: string) {
+    // If this activity is already open in memory (student tapped "Back"), resume immediately without re-checking location.
+    if (started && !submitted && started.activity.id === activityId) {
+      setError(null);
+      setScreen("activity");
+      window.scrollTo({ top: 0 });
+      return;
+    }
     setPendingStart({ activityId });
     if (week?.week.geofenceEnabled) {
       setLoc({ status: "intro" });
@@ -274,17 +283,18 @@ export default function StudentApp(props: WeekProps) {
   );
 
   // ----------------------------------------------------------------- render
-  const closesAt = week ? Date.parse(week.week.closesAt) : Date.parse(props.closesAt);
+  const weekClosesAt = week ? Date.parse(week.week.closesAt) : Date.parse(props.closesAt);
+  const activeDeadline = started?.expiresAt ? Math.min(Date.parse(started.expiresAt), weekClosesAt) : weekClosesAt;
 
-  // Guarantee auto-submit when time runs out, even if the student clicked "Back (answers are kept)" or returned from another tab.
+  // Guarantee auto-submit when time runs out (personal activity timer or week close), even if the student clicked "Back (answers are kept)" or returned from another tab.
   useEffect(() => {
     if (!started || submitted || screen === "result") return;
     const triggerIfDue = () => {
-      if (serverNow() >= closesAt && !submitting.current) {
+      if (serverNow() >= activeDeadline && !submitting.current) {
         void submit(true);
       }
     };
-    const msLeft = closesAt - serverNow();
+    const msLeft = activeDeadline - serverNow();
     let timer: ReturnType<typeof setTimeout> | null = null;
     if (msLeft <= 0) {
       triggerIfDue();
@@ -299,7 +309,7 @@ export default function StudentApp(props: WeekProps) {
       if (timer) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [started, submitted, screen, closesAt, submit]);
+  }, [started, submitted, screen, activeDeadline, submit]);
 
   return (
     <main className="mx-auto w-full max-w-2xl flex-1 px-5 pb-24 pt-6 sm:px-8 sm:pt-10">
@@ -414,23 +424,45 @@ export default function StudentApp(props: WeekProps) {
           <WeekClock data={week} onChange={() => loadWeek()} />
           {error && <p className="notice notice-bad" role="alert">{error}</p>}
           <ul className="stagger grid gap-3">
-            {week.activities.map((a) => (
-              <li key={a.id} className="card-raised p-6">
-                <div className="flex items-start justify-between gap-6">
-                  <div className="space-y-1">
-                    <p className="label">Activity {a.position}</p>
-                    <h2 className="text-ink text-xl font-medium leading-snug">{a.title}</h2>
-                    <p className="text-sm">{statusText(a)}{a.flagged ? " · flagged for review" : ""}</p>
+            {week.activities.map((a) => {
+              const inMemory = Boolean(started && !submitted && started.activity.id === a.id);
+              const hasDraft =
+                !inMemory &&
+                (a.status === "not_started" || a.status === "can_retry") &&
+                Boolean(loadDraft(`sap:${a.id}:${a.attemptsUsed + 1}:${week.student.index}`));
+              const inProgress = inMemory || hasDraft;
+              return (
+                <li key={a.id} className="card-raised p-6">
+                  <div className="flex items-start justify-between gap-6">
+                    <div className="space-y-1">
+                      <p className="label">Activity {a.position}</p>
+                      <h2 className="text-ink text-xl font-medium leading-snug">{a.title}</h2>
+                      <p className="text-sm">
+                        {inProgress ? "In progress · answers saved on this device" : statusText(a)}
+                        {a.timeLimitMinutes != null ? ` · ${a.timeLimitMinutes} min time limit` : ""}
+                        {a.flagged ? " · flagged for review" : ""}
+                      </p>
+                      {a.timeLimitMinutes != null && !inProgress && (a.status === "not_started" || a.status === "can_retry") && (
+                        <p className="text-xs text-muted">
+                          Your {a.timeLimitMinutes}-minute countdown starts as soon as you click Start.
+                        </p>
+                      )}
+                    </div>
+                    <Stat value={a.best == null ? "–" : `${fmtNum(a.best)}`} label={`Best of ${fmtNum(a.maxScore)}`} size="md" />
                   </div>
-                  <Stat value={a.best == null ? "–" : `${fmtNum(a.best)}`} label={`Best of ${fmtNum(a.maxScore)}`} size="md" />
-                </div>
-                {(a.status === "not_started" || a.status === "can_retry") && (
-                  <button className="btn btn-brand mt-5" disabled={busy} aria-busy={isStarting(a.id)} onClick={() => onStart(a.id)}>
-                    <Busy busy={isStarting(a.id)} label={a.status === "not_started" ? "Start activity" : `Try again (${a.attemptsLeft} left)`} busyLabel="Starting…" arrow />
-                  </button>
-                )}
-              </li>
-            ))}
+                  {(a.status === "not_started" || a.status === "can_retry") && (
+                    <button className="btn btn-brand mt-5" disabled={busy} aria-busy={isStarting(a.id)} onClick={() => onStart(a.id)}>
+                      <Busy
+                        busy={isStarting(a.id)}
+                        label={inProgress ? "Continue" : a.status === "not_started" ? "Start activity" : `Try again (${a.attemptsLeft} left)`}
+                        busyLabel={inProgress ? "Resuming…" : "Starting…"}
+                        arrow
+                      />
+                    </button>
+                  )}
+                </li>
+              );
+            })}
             {week.activities.length === 0 && <li className="notice">No activities have been added to this week yet.</li>}
           </ul>
           {week.past.length > 0 && (
@@ -454,9 +486,13 @@ export default function StudentApp(props: WeekProps) {
           <div className="sticky top-0 z-20 -mx-5 border-b border-line bg-paper/95 shadow-xs backdrop-blur sm:-mx-8">
             <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3 sm:px-8">
               <Countdown
-                target={closesAt}
+                target={activeDeadline}
                 label="Time remaining"
-                sublabel={`Closes ${fmt(week.week.closesAt)}`}
+                sublabel={
+                  started.timeLimitMinutes != null
+                    ? `${started.timeLimitMinutes} min limit · Ends ${fmt(new Date(activeDeadline).toISOString())}`
+                    : `Closes ${fmt(week.week.closesAt)}`
+                }
                 size="md"
                 highlightUrgent
                 onZero={() => submit(true)}
@@ -497,7 +533,7 @@ export default function StudentApp(props: WeekProps) {
               </button>
               <button className="btn btn-secondary" onClick={() => { setScreen("week"); }}>Back (answers are kept)</button>
             </div>
-            <p className="text-sm">Your answers are saved on this device as you work. At closing time they are submitted automatically.</p>
+            <p className="text-sm">Your answers are saved on this device as you work. When time runs out they are submitted and graded automatically.</p>
           </div>
         </section>
       )}

@@ -310,7 +310,7 @@ function calcProgress(view: CalcView, value: CalcValue) {
 
 // ------------------------------------------------------ Short answer & fill-in
 type ShortAnswerView = {
-  questions: { id: string; prompt: string; placeholder: string; multiline: boolean; hint: string; minWords: number }[];
+  questions: { id: string; prompt: string; placeholder: string; multiline: boolean; hint: string; minWords: number; allowPaste?: boolean }[];
 };
 type ShortAnswerValue = { responses?: Record<string, string> };
 
@@ -329,6 +329,8 @@ function ShortAnswer({ view, value, onChange }: RendererProps<ShortAnswerView, S
         const val = responses[q.id] ?? "";
         const fieldId = `${uid}-sa-${q.id}`;
         const useTextarea = q.multiline || q.minWords > 0;
+        const pasteAllowed = Boolean(q.allowPaste);
+        const clipProps = pasteAllowed ? {} : guardProps(q.id);
         return (
           <Item key={q.id} n={i + 1} title={q.prompt}>
             {q.hint && <p className="text-sm text-muted">{q.hint}</p>}
@@ -341,7 +343,7 @@ function ShortAnswer({ view, value, onChange }: RendererProps<ShortAnswerView, S
                   placeholder={q.placeholder || "Write your answer…"}
                   value={val}
                   onChange={(e) => set(q.id, e.target.value)}
-                  {...guardProps(q.id)}
+                  {...clipProps}
                 />
               ) : (
                 <input
@@ -352,23 +354,26 @@ function ShortAnswer({ view, value, onChange }: RendererProps<ShortAnswerView, S
                   placeholder={q.placeholder || "Your answer"}
                   value={val}
                   onChange={(e) => set(q.id, e.target.value)}
-                  {...guardProps(q.id)}
+                  {...clipProps}
                 />
               )}
-              {blockedId === q.id && (
+              {!pasteAllowed && blockedId === q.id && (
                 <p className="mt-1.5 text-sm font-medium text-bad" role="alert">
                   Copy and paste is disabled here. Please type your answer directly.
                 </p>
               )}
-              <p className="text-sm text-muted mt-1" aria-live="polite">
-                {q.minWords > 0 ? (
-                  <>
-                    <strong className="text-ink">{words(val)}</strong> of {q.minWords} words · Type directly (copy &amp; paste disabled)
-                  </>
-                ) : (
-                  "Type your answer directly (copy & paste disabled)"
-                )}
-              </p>
+              {(!pasteAllowed || q.minWords > 0) && (
+                <p className="text-sm text-muted mt-1" aria-live="polite">
+                  {q.minWords > 0 ? (
+                    <>
+                      <strong className="text-ink">{words(val)}</strong> of {q.minWords} words
+                      {!pasteAllowed ? " · Type directly (copy & paste disabled)" : ""}
+                    </>
+                  ) : (
+                    "Type your answer directly (copy & paste disabled)"
+                  )}
+                </p>
+              )}
             </div>
           </Item>
         );

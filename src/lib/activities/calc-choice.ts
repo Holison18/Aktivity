@@ -13,15 +13,29 @@ const variable = z.union([
   z.object({ choices: z.array(z.number()).min(1) }),
 ]);
 
+const choiceOption = z.object({ id, text: z.string().min(1).max(300) });
+
+const pairLegacy = z.object({
+  id,
+  prompt: z.string().max(300).default("Which is stronger?"),
+  a: z.string().min(1).max(300),
+  b: z.string().min(1).max(300),
+  shuffle: z.boolean().default(true),
+});
+
+const pairMulti = z.object({
+  id,
+  prompt: z.string().min(1).max(300),
+  options: z.array(choiceOption).min(2).max(6),
+  shuffle: z.boolean().default(true),
+});
+
 export const calcConfig = z.object({
   numeric: z
     .array(z.object({ id, text: z.string().min(1).max(600), unit: z.string().max(30).default(""), vars: z.record(varName, variable).default({}) }))
     .max(20)
     .default([]),
-  pairs: z
-    .array(z.object({ id, prompt: z.string().max(200).default("Which is stronger?"), a: z.string().min(1).max(300), b: z.string().min(1).max(300), shuffle: z.boolean().default(true) }))
-    .max(20)
-    .default([]),
+  pairs: z.array(z.union([pairMulti, pairLegacy])).max(20).default([]),
 });
 
 export const calcKey = z.object({
@@ -38,12 +52,12 @@ export const calcKey = z.object({
       }),
     )
     .default({}),
-  pairs: z.record(z.string(), z.object({ correct: z.enum(["a", "b"]), why: z.string().max(500).default(""), points: z.number().min(0).default(1) })).default({}),
+  pairs: z.record(z.string(), z.object({ correct: z.string().min(1).max(40), why: z.string().max(500).default(""), points: z.number().min(0).default(1) })).default({}),
 });
 
 export const calcAnswers = z.object({
   calc: z.record(z.string().max(40), z.union([z.string().max(60), z.number()])).default({}),
-  pairs: z.record(z.string().max(40), z.enum(["a", "b"])).default({}),
+  pairs: z.record(z.string().max(40), z.string().max(40)).default({}),
 });
 
 type C = z.infer<typeof calcConfig>;
@@ -66,6 +80,21 @@ export function questionVars(q: C["numeric"][number], index: string): Record<str
 
 function flipPair(pairId: string, index: string): boolean {
   return seeded(`${index}|pair|${pairId}`)() < 0.5;
+}
+
+function shuffledOptions<T>(arr: T[], seed: string): T[] {
+  const r = seeded(seed);
+  const out = arr.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(r() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+function optionsOf(p: C["pairs"][number]): { id: string; text: string }[] {
+  if ("options" in p) return p.options;
+  return [{ id: "a", text: p.a }, { id: "b", text: p.b }];
 }
 
 /** Parses what a student typed: accepts "1,5", "1.5", "1.2e9", "1.2 x 10^9", spaces and thousands separators. */
@@ -95,7 +124,7 @@ function fmt(v: number, display: string): string {
 export const calcChoice: ActivityType<C, K, A> = {
   id: "calc_choice",
   label: "Calculation and choice",
-  description: "Numeric answers with tolerance, plus pick-one pairs.",
+  description: "Numeric answers with tolerance, plus multiple-choice or pick-one pairs.",
   configSchema: calcConfig,
   keySchema: calcKey,
   answersSchema: calcAnswers,
@@ -104,6 +133,13 @@ export const calcChoice: ActivityType<C, K, A> = {
     return {
       numeric: config.numeric.map((q) => ({ id: q.id, text: fillTemplate(q.text, questionVars(q, index)), unit: q.unit })),
       pairs: config.pairs.map((p) => {
+        if ("options" in p) {
+          return {
+            id: p.id,
+            prompt: p.prompt,
+            options: p.shuffle ? shuffledOptions(p.options, `${index}|pair|${p.id}`) : p.options,
+          };
+        }
         const opts = [{ id: "a", text: p.a }, { id: "b", text: p.b }];
         return { id: p.id, prompt: p.prompt, options: p.shuffle && flipPair(p.id, index) ? opts.reverse() : opts };
       }),
@@ -140,12 +176,13 @@ export const calcChoice: ActivityType<C, K, A> = {
     const pairItems: FeedbackItem[] = config.pairs.map((p) => {
       const k = key.pairs[p.id];
       const g = answers.pairs[p.id];
+      const opts = optionsOf(p);
       const ok = g === k.correct;
       if (ok) score += k.points;
-      const text = (x?: string) => (x === "a" ? p.a : x === "b" ? p.b : "No choice");
+      const text = (x?: string) => opts.find((o) => o.id === x)?.text ?? "No choice";
       return {
         id: p.id,
-        label: `${p.prompt} ${p.a} or ${p.b}`,
+        label: "options" in p ? p.prompt : `${p.prompt} ${p.a} or ${p.b}`,
         ok,
         points: ok ? k.points : 0,
         maxPoints: k.points,
@@ -181,7 +218,16 @@ export const calcChoice: ActivityType<C, K, A> = {
         errs.push(`Question "${q.id}": ${(e as Error).message}.`);
       }
     }
-    for (const p of config.pairs) if (!key.pairs[p.id]) errs.push(`Pair "${p.id}" has no answer key entry.`);
+    for (const p of config.pairs) {
+      const k = key.pairs[p.id];
+      if (!k) {
+        errs.push(`Choice "${p.id}" has no answer key entry.`);
+        continue;
+      }
+      const optIds = new Set(optionsOf(p).map((o) => o.id));
+      if (optIds.size !== optionsOf(p).length) errs.push(`Choice "${p.id}": option ids must be unique.`);
+      if (!optIds.has(k.correct)) errs.push(`Choice "${p.id}": correct option "${k.correct}" is not one of ${[...optIds].join(", ")}.`);
+    }
     return errs;
   },
 };

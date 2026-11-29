@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkGeofence, haversineMeters, roundCoord, roundTo10 } from "@/lib/geo";
-import { canStart, canSubmit, extendClose, windowState, SUBMIT_GRACE_MS, accraLocalToIso, isoToAccraLocal } from "@/lib/window";
+import { attemptDeadlineMs, canStart, canSubmit, canSubmitAttempt, extendClose, windowState, SUBMIT_GRACE_MS, accraLocalToIso, isoToAccraLocal } from "@/lib/window";
 import { attemptsLeft, bestScore, nextAttemptNo, submissionDecision } from "@/lib/attempts";
 import { evaluate, fillTemplate } from "@/lib/expr";
 import { DEFAULT_INDEX_PATTERN, nameKey, normalizeIndex, isValidIndex, sameClassCode } from "@/lib/identity";
@@ -92,6 +92,21 @@ describe("time window (FR-07 to FR-11)", () => {
     expect(canSubmit(week, closes + SUBMIT_GRACE_MS - 1)).toBe(true);
     expect(canSubmit(week, closes + SUBMIT_GRACE_MS)).toBe(false);
     expect(canSubmit(week, opens - 1)).toBe(false);
+  });
+  it("enforces per-activity time limits independently of a longer week window", () => {
+    const started = opens + 10 * 60_000; // 08:10
+    // 20 min limit while week closes at 10:00 -> personal deadline is 08:30
+    expect(attemptDeadlineMs(started, 20, closes)).toBe(started + 20 * 60_000);
+    // Starting 10 min before week close -> capped at week closing time (10:00)
+    expect(attemptDeadlineMs(closes - 10 * 60_000, 20, closes)).toBe(closes);
+    // Null limit -> uses week closing time
+    expect(attemptDeadlineMs(started, null, closes)).toBe(closes);
+
+    // Within personal limit (+60 s grace) -> accepted; past personal limit + grace -> rejected even while week is still open
+    expect(canSubmitAttempt(week, started + 20 * 60_000 + 30_000, started, 20)).toBe(true);
+    expect(canSubmitAttempt(week, started + 20 * 60_000 + SUBMIT_GRACE_MS, started, 20)).toBe(false);
+    // Untimed activity still follows week close
+    expect(canSubmitAttempt(week, closes - 1000, started, null)).toBe(true);
   });
   it("time exception opens the window for one student (FR-24) but not an unpublished week", () => {
     expect(canStart(week, closes + 3_600_000, true)).toBe(true);

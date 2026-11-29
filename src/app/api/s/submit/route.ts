@@ -6,7 +6,7 @@ import { json, readBody, SESSION_ENDED } from "@/lib/server/http";
 import { submitBody } from "@/lib/server/schemas";
 import { db, must } from "@/lib/supabase/service";
 import { activeOverrides, logEvent, requestMeta, sessionValidUntil, verifyStudentCookie, weekById } from "@/lib/server/student";
-import { canSubmit } from "@/lib/window";
+import { canSubmit, canSubmitAttempt } from "@/lib/window";
 import { attemptsLeft, bestScore, submissionDecision } from "@/lib/attempts";
 import { scoreSubmission } from "@/lib/activities/registry";
 import { SESSION_COOKIE, verifyTicket } from "@/lib/tokens";
@@ -34,7 +34,7 @@ export async function POST(req: NextRequest) {
     db().from("students").select("index_number, name").eq("class_id", s.c).eq("index_number", s.i).maybeSingle(),
     activeOverrides(s.w, s.i, now),
     // The answer key is loaded only here, for scoring on the server (D-10).
-    db().from("activities").select("id, week_id, type, config, answer_key, max_attempts, max_score").eq("id", ticket.a).eq("week_id", s.w).maybeSingle(),
+    db().from("activities").select("id, week_id, type, config, answer_key, max_attempts, max_score, time_limit_minutes").eq("id", ticket.a).eq("week_id", s.w).maybeSingle(),
     db()
       .from("attempts")
       .select("attempt_no, score, max_score, feedback, flagged, flag_reason")
@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     return json(SESSION_ENDED, 401);
   }
 
-  const act = must(actRes, "load activity") as { id: string; type: string; config: unknown; answer_key: unknown; max_attempts: number; max_score: number } | null;
+  const act = must(actRes, "load activity") as { id: string; type: string; config: unknown; answer_key: unknown; max_attempts: number; max_score: number; time_limit_minutes: number | null } | null;
   if (!act) return json({ error: "not_found", message: "This activity no longer exists. Ask your lecturer." }, 404);
 
   const base = { class_id: week.class_id, week_id: week.id, activity_id: act.id, index_number: student.index_number, event: "submit" as const, ...meta };
@@ -76,10 +76,14 @@ export async function POST(req: NextRequest) {
   const decision = submissionDecision(ticket.n, mine.map((m) => m.attempt_no), act.max_attempts);
   if (decision === "duplicate") return reply(mine.find((m) => m.attempt_no === ticket.n)!, mine, true);
 
-  // AR-2 window, with 60 s grace after closing (FR-09, AC-4)
+  // AR-2 window & personal activity timer, each with 60 s grace (FR-09, AC-4)
   if (!canSubmit(week, now, !!overrides.time)) {
     await logEvent({ ...base, allowed: false, reason: "window_closed", position: body.data.position });
     return json({ error: "window", message: "The week closed before your answers arrived. Your earlier scores still count." }, 403);
+  }
+  if (!canSubmitAttempt(week, now, ticket.s, act.time_limit_minutes, !!overrides.time)) {
+    await logEvent({ ...base, allowed: false, reason: "time_up", position: body.data.position });
+    return json({ error: "time_up", message: "Your time limit for this activity ended before your answers arrived." }, 403);
   }
 
   // AR-4 attempts

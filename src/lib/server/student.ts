@@ -34,12 +34,13 @@ export type ActivityPublicRow = {
   config: unknown;
   max_attempts: number;
   max_score: number;
+  time_limit_minutes: number | null;
 };
 
 const WEEK_COLS =
   "id, class_id, number, title, opens_at, closes_at, published, link_token, geofence_enabled, center_lat, center_lng, radius_m, max_accuracy_m";
 // The answer key column is deliberately absent here (FR-23, D-10).
-export const ACTIVITY_PUBLIC_COLS = "id, week_id, position, type, title, instructions, config, max_attempts, max_score";
+export const ACTIVITY_PUBLIC_COLS = "id, week_id, position, type, title, instructions, config, max_attempts, max_score, time_limit_minutes";
 
 export async function weekByToken(token: string): Promise<(WeekRow & { class_name: string; join_code: string }) | null> {
   const res = await db().from("weeks").select(`${WEEK_COLS}, classes!inner(name, join_code)`).eq("link_token", token).maybeSingle();

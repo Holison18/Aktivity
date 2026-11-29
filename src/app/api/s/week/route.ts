@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
     weekById(session.w),
     db().from("students").select("index_number, name").eq("class_id", session.c).eq("index_number", session.i).maybeSingle(),
     activeOverrides(session.w, session.i, now),
-    db().from("activities").select("id, position, type, title, max_attempts, max_score").eq("week_id", session.w).order("position"),
+    db().from("activities").select("id, position, type, title, max_attempts, max_score, time_limit_minutes").eq("week_id", session.w).order("position"),
     db()
       .from("attempts")
       .select("activity_id, attempt_no, score, max_score, flagged, activities!inner(title, week_id, weeks!inner(number, title))")
@@ -30,7 +30,7 @@ export async function GET(req: NextRequest) {
     return json(SESSION_ENDED, 401);
   }
 
-  const acts = must(actsRes, "load activities") as { id: string; position: number; type: string; title: string; max_attempts: number; max_score: number }[];
+  const acts = must(actsRes, "load activities") as { id: string; position: number; type: string; title: string; max_attempts: number; max_score: number; time_limit_minutes: number | null }[];
   const allAttempts = must(allAttemptsRes, "load attempts") as unknown as {
     activity_id: string;
     attempt_no: number;
@@ -74,6 +74,7 @@ export async function GET(req: NextRequest) {
       type: a.type,
       maxScore: Number(a.max_score),
       maxAttempts: a.max_attempts,
+      timeLimitMinutes: a.time_limit_minutes,
       attemptsUsed: used,
       attemptsLeft: left,
       best: bestScore(mine),

@@ -29,6 +29,9 @@ function fail(err: unknown): { ok: false; error: string; issues?: string[] } {
     if (/activities_position_check/.test(msg)) return { ok: false, error: "The database still restricts weeks to 2 activities. Run supabase/migrations/0004_allow_more_activities.sql in Supabase to allow more." };
     return { ok: false, error: `A value is out of range (${msg.replace(/^.*constraint\s*/, "")}).` };
   }
+  if (msg.includes("time_limit_minutes")) {
+    return { ok: false, error: "The database does not have the activity time-limit column yet. Run supabase/migrations/0005_activity_time_limit.sql in Supabase." };
+  }
   console.error(err);
   return { ok: false, error: msg.replace(/^[^:]+:\s*/, "") || "Something went wrong." };
 }
@@ -309,6 +312,19 @@ export async function saveWeek(input: z.input<typeof weekSchema>): Promise<Actio
   }
 }
 
+export async function renameWeek(weekId: string, title: string): Promise<ActionResult<{ title: string }>> {
+  try {
+    await requireAdmin();
+    const id = z.uuid().parse(weekId);
+    const clean = z.string().trim().min(1, "Enter a week title.").max(160).parse(title);
+    must(await db().from("weeks").update({ title: clean }).eq("id", id), "rename week");
+    revalidatePath("/admin", "layout");
+    return { ok: true, title: clean };
+  } catch (e) {
+    return fail(e);
+  }
+}
+
 export async function regenerateLink(weekId: string): Promise<ActionResult<{ token: string }>> {
   try {
     await requireAdmin();
@@ -404,7 +420,7 @@ export async function duplicateWeek(weekId: string): Promise<ActionResult<{ id: 
       max_accuracy_m: w.max_accuracy_m,
     };
     const created = must(await db().from("weeks").insert(copy).select("id").single(), "create week") as { id: string };
-    const acts = must(await db().from("activities").select("position, type, title, instructions, config, answer_key, max_attempts, max_score").eq("week_id", weekId), "load activities") as Record<string, unknown>[];
+    const acts = must(await db().from("activities").select("position, type, title, instructions, config, answer_key, max_attempts, max_score, time_limit_minutes").eq("week_id", weekId), "load activities") as Record<string, unknown>[];
     if (acts.length) must(await db().from("activities").insert(acts.map((a) => ({ ...a, week_id: created.id }))), "copy activities");
     revalidatePath("/admin", "layout");
     return { ok: true, id: created.id };
@@ -427,6 +443,11 @@ export async function deleteWeek(weekId: string): Promise<ActionResult> {
 
 // ------------------------------------------------------------- activities (FR-21, FR-30)
 
+const optInt = (min: number, max: number) =>
+  z
+    .union([z.literal(""), z.null(), z.undefined(), z.coerce.number().int().min(min).max(max)])
+    .transform((v) => (v === "" || v == null ? null : Number(v)));
+
 const activitySchema = z.object({
   week_id: z.uuid(),
   position: num(1, 999).int(),
@@ -434,6 +455,7 @@ const activitySchema = z.object({
   title: z.string().trim().min(1).max(160),
   instructions: z.string().max(4000).default(""),
   max_attempts: num(1, 20).int(),
+  time_limit_minutes: optInt(1, 480).default(null),
   config: z.unknown(),
   answer_key: z.unknown(),
 });
