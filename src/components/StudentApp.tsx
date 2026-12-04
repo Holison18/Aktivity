@@ -5,7 +5,7 @@ import { Arrow, BrandIcon, Busy, Countdown, Progress, Spinner, Stat } from "./ui
 import { RENDERERS } from "./activities/renderers";
 import { ResultView } from "./ResultView";
 import type { ScoreResult } from "@/lib/activities/types";
-import { clearDraft, getJson, getPosition, loadDraft, post, posFields, saveDraft, serverNow, syncClock, type ApiError, type PosResult } from "@/lib/client/runtime";
+import { clearDraft, getJson, getPosition, loadDraft, post, posFields, saveDraft, serverNow, syncClock, type PosResult } from "@/lib/client/runtime";
 
 export type WeekProps = {
   token: string;
@@ -21,11 +21,33 @@ export type WeekProps = {
   hasSession?: boolean;
 };
 
+type ActiveDraftInfo = {
+  attemptNo: number;
+  startedAt: string;
+  expiresAt: string;
+};
+
+type WeekActivity = {
+  id: string;
+  position: number;
+  title: string;
+  type: string;
+  maxScore: number;
+  maxAttempts: number;
+  timeLimitMinutes: number | null;
+  attemptsUsed: number;
+  attemptsLeft: number;
+  best: number | null;
+  flagged: boolean;
+  activeDraft?: ActiveDraftInfo | null;
+  status: string;
+};
+
 type WeekData = {
   serverNow: number;
   student: { index: string; name: string };
   week: { id: string; number: number; title: string; opensAt: string; closesAt: string; state: WeekProps["state"]; geofenceEnabled: boolean; maxAccuracyM: number };
-  activities: { id: string; position: number; title: string; type: string; maxScore: number; maxAttempts: number; timeLimitMinutes: number | null; attemptsUsed: number; attemptsLeft: number; best: number | null; flagged: boolean; status: string }[];
+  activities: WeekActivity[];
   past: { week: number; weekTitle: string; title: string; best: number; max: number }[];
 };
 
@@ -35,6 +57,8 @@ type Started = {
   maxAttempts: number;
   timeLimitMinutes: number | null;
   expiresAt: string;
+  answers?: Record<string, unknown>;
+  resumed?: boolean;
   ticket: string;
 };
 
@@ -42,7 +66,16 @@ type Submitted = { attemptNo: number; score: number; maxScore: number; result: S
 
 type Screen = "boot" | "login" | "register" | "locate" | "week" | "activity" | "result";
 type PendingStart = { activityId: string } | null;
+type ConfirmStart = {
+  activityId: string;
+  title: string;
+  nextAttemptNo: number;
+  maxAttempts: number;
+  timeLimitMinutes: number | null;
+  closesAt: string;
+} | null;
 type LocState = { status: "intro" | "checking" | "denied"; reason?: string; distanceM?: number | null; accuracyM?: number | null };
+type SaveState = "idle" | "saving" | "saved" | "offline";
 
 const ACCRA_FMT = new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Accra", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false });
 const fmt = (iso: string) => ACCRA_FMT.format(new Date(iso));
@@ -54,6 +87,26 @@ const DENIAL_TEXT: Record<string, { title: string; body: string }> = {
   no_position: { title: "Your location could not be read", body: "Turn on location services on your device, then check again." },
 };
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** Merges server-saved answers with any newer local draft (handling nested composite sections). */
+function mergeDraftAnswers(serverAnswers: unknown, localDraft: Record<string, unknown> | null): Record<string, unknown> {
+  const srv = isPlainObject(serverAnswers) ? serverAnswers : {};
+  if (!localDraft || Object.keys(localDraft).length === 0) return srv;
+  if (Object.keys(srv).length === 0) return localDraft;
+  const merged: Record<string, unknown> = { ...srv, ...localDraft };
+  for (const key of Object.keys(srv)) {
+    const sv = srv[key];
+    const lv = localDraft[key];
+    if (isPlainObject(sv) && isPlainObject(lv)) {
+      merged[key] = { ...sv, ...lv };
+    }
+  }
+  return merged;
+}
+
 export default function StudentApp(props: WeekProps) {
   // Skip the boot loading round-trip when the server already verified there is no session cookie for this week.
   const [screen, setScreen] = useState<Screen>(props.hasSession === false ? "login" : "boot");
@@ -63,13 +116,36 @@ export default function StudentApp(props: WeekProps) {
   const [busy, setBusy] = useState(false);
   const [loc, setLoc] = useState<LocState>({ status: "intro" });
   const [pendingStart, setPendingStart] = useState<PendingStart>(null);
+  const [confirmStart, setConfirmStart] = useState<ConfirmStart>(null);
   const [week, setWeek] = useState<WeekData | null>(null);
   const [started, setStarted] = useState<Started | null>(null);
   const [answers, setAnswers] = useState<Record<string, unknown>>({});
-  const [submitState, setSubmitState] = useState<{ status: "idle" | "sending" | "error"; retry?: number; message?: string }>({ status: "idle" });
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [submitState, setSubmitState] = useState<{ status: "idle" | "sending" | "error" | "expired"; retry?: number; message?: string }>({ status: "idle" });
   const [confirmIncomplete, setConfirmIncomplete] = useState(false);
   const [submitted, setSubmitted] = useState<Submitted | null>(null);
+
   const submitting = useRef(false);
+  const autoSubmitBlocked = useRef(false);
+  const startedRef = useRef<Started | null>(null);
+  const submittedRef = useRef<Submitted | null>(null);
+  const answersRef = useRef<Record<string, unknown>>({});
+  const dirtyRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const screenRef = useRef<Screen>(screen);
+
+  useEffect(() => {
+    startedRef.current = started;
+  }, [started]);
+  useEffect(() => {
+    submittedRef.current = submitted;
+  }, [submitted]);
+  useEffect(() => {
+    answersRef.current = answers;
+  }, [answers]);
+  useEffect(() => {
+    screenRef.current = screen;
+  }, [screen]);
 
   // First clock offset from the server render; refined by every /api/s/week response (NF-12).
   useEffect(() => {
@@ -77,15 +153,145 @@ export default function StudentApp(props: WeekProps) {
     syncClock(props.serverNow, t, t);
   }, [props.serverNow]);
 
-  const loadWeek = useCallback(async (): Promise<WeekData | null> => {
-    const r = await getJson<WeekData>("/api/s/week");
-    if (r.ok && r.data.week.id === props.weekId) {
-      syncClock(r.data.serverNow, r.sentAt, r.receivedAt);
-      setWeek(r.data);
-      return r.data;
+  const loadWeek = useCallback(
+    async (opts?: { active?: boolean }): Promise<WeekData | null> => {
+      const url = opts?.active ? "/api/s/week?active=1" : "/api/s/week";
+      const r = await getJson<WeekData>(url);
+      if (r.ok && r.data.week.id === props.weekId) {
+        syncClock(r.data.serverNow, r.sentAt, r.receivedAt);
+        setWeek(r.data);
+        return r.data;
+      }
+      return null;
+    },
+    [props.weekId],
+  );
+
+  // Flush current answers to the server immediately (debounced during typing, keepalive on tab hide/close).
+  const flushServerSave = useCallback(async (keepalive = false) => {
+    const cur = startedRef.current;
+    if (!cur || submittedRef.current || autoSubmitBlocked.current || !dirtyRef.current) return;
+    const payload = { activityId: cur.activity.id, ticket: cur.ticket, answers: answersRef.current };
+    dirtyRef.current = false;
+
+    if (keepalive) {
+      try {
+        void fetch("/api/s/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          credentials: "same-origin",
+          keepalive: true,
+        });
+      } catch {
+        /* best effort on page unload */
+      }
+      return;
     }
-    return null;
-  }, [props.weekId]);
+
+    setSaveState("saving");
+    const r = await post<{ saved: boolean; alreadySubmitted?: boolean }>("/api/s/save", payload);
+    if (startedRef.current?.ticket !== cur.ticket) return;
+    if (r.ok) {
+      setSaveState("saved");
+    } else if (r.data.error === "time_up" || r.data.error === "window") {
+      // Let the timer / submit flow handle expiry cleanly.
+      setSaveState("idle");
+    } else {
+      dirtyRef.current = true;
+      setSaveState("offline");
+    }
+  }, []);
+
+  // Flush unsaved answers to the server when the student switches apps, locks their phone, or closes the tab.
+  useEffect(() => {
+    const onPageHide = () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      void flushServerSave(true);
+    };
+    const onVisibility = () => {
+      if (document.hidden) onPageHide();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [flushServerSave]);
+
+  // ------------------------------------------------------------------ start
+  const doStart = useCallback(
+    async (activityId: string, pos: PosResult | null, studentIndexOverride?: string) => {
+      setBusy(true);
+      setError(null);
+      const r = await post<Started>("/api/s/start", { activityId, ...posFields(pos) });
+      setBusy(false);
+      if (r.ok) {
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        autoSubmitBlocked.current = false;
+        dirtyRef.current = false;
+        setStarted(r.data);
+        startedRef.current = r.data;
+        setSubmitted(null);
+        submittedRef.current = null;
+
+        const studentIdx = studentIndexOverride ?? week?.student.index ?? index;
+        const key = `sap:${activityId}:${r.data.attemptNo}:${studentIdx}`;
+        const localDraft = loadDraft<Record<string, unknown>>(key);
+        const merged = mergeDraftAnswers(r.data.answers, localDraft);
+        setAnswers(merged);
+        answersRef.current = merged;
+        if (Object.keys(merged).length > 0) saveDraft(key, merged);
+        // If local storage had newer answers than the server copy, sync them up right away.
+        if (localDraft && JSON.stringify(merged) !== JSON.stringify(r.data.answers ?? {})) {
+          dirtyRef.current = true;
+          saveTimerRef.current = setTimeout(() => void flushServerSave(false), 400);
+        }
+        setSaveState(Object.keys(merged).length > 0 ? "saved" : "idle");
+        setSubmitState({ status: "idle" });
+        setConfirmIncomplete(false);
+        setScreen("activity");
+        window.scrollTo({ top: 0 });
+        return true;
+      }
+      if (r.data.error === "location") {
+        setPendingStart({ activityId });
+        setLoc({ status: "denied", reason: r.data.reason, distanceM: r.data.distanceM, accuracyM: r.data.accuracyM });
+        setScreen("locate");
+        return false;
+      }
+      if (r.status === 401) {
+        setScreen("login");
+        setError(r.data.message ?? "Sign in again.");
+        return false;
+      }
+      setScreen("week");
+      setError(r.data.message ?? "Could not start the activity.");
+      void loadWeek();
+      return false;
+    },
+    [week?.student.index, index, flushServerSave, loadWeek],
+  );
+
+  // Automatically resume an in-progress attempt when returning to the browser (if no geofence prompt is needed).
+  const enterWeekOrAutoResume = useCallback(
+    async (w: WeekData) => {
+      const active = w.activities.find((a) => a.status === "in_progress" && a.activeDraft);
+      if (active && !w.week.geofenceEnabled) {
+        const ok = await doStart(active.id, null, w.student.index);
+        if (ok) return;
+      }
+      setScreen("week");
+    },
+    [doStart],
+  );
 
   // Boot: resume an existing session for this week when a session cookie exists; otherwise login is already shown.
   useEffect(() => {
@@ -96,12 +302,16 @@ export default function StudentApp(props: WeekProps) {
       if (r.ok && r.data.week.id === props.weekId) {
         syncClock(r.data.serverNow, r.sentAt, r.receivedAt);
         setWeek(r.data);
-        setScreen("week");
-      } else setScreen("login");
+        void enterWeekOrAutoResume(r.data);
+      } else {
+        setScreen("login");
+      }
     });
     return () => {
       alive = false;
     };
+    // Run only once on initial mount for the current week.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.weekId, props.hasSession]);
 
   // Keep the closing time fresh so an extension or early close shows up (FR-10).
@@ -117,9 +327,9 @@ export default function StudentApp(props: WeekProps) {
       if (!alive || document.hidden) return;
       timer = setTimeout(async () => {
         if (!alive || document.hidden) return;
-        const w = await loadWeek();
+        const w = await loadWeek({ active: screenRef.current === "activity" });
         if (!alive) return;
-        if (!w && screen === "week") {
+        if (!w && screenRef.current === "week") {
           setScreen("login");
           return;
         }
@@ -133,9 +343,9 @@ export default function StudentApp(props: WeekProps) {
         timer = null;
       }
       if (!document.hidden && alive) {
-        loadWeek().then((w) => {
+        loadWeek({ active: screenRef.current === "activity" }).then((w) => {
           if (!alive) return;
-          if (!w && screen === "week") setScreen("login");
+          if (!w && screenRef.current === "week") setScreen("login");
           else schedule();
         });
       }
@@ -151,12 +361,6 @@ export default function StudentApp(props: WeekProps) {
   }, [screen, weekStateValue, loadWeek]);
 
   // --------------------------------------------------------------- location (only when starting a geofenced activity)
-  function handleDenial(d: ApiError, activityId: string) {
-    setPendingStart({ activityId });
-    setLoc({ status: "denied", reason: d.reason, distanceM: d.distanceM, accuracyM: d.accuracyM });
-    setScreen("locate");
-  }
-
   async function checkLocationAndStart(activityId: string) {
     setPendingStart({ activityId });
     setLoc({ status: "checking" });
@@ -182,8 +386,12 @@ export default function StudentApp(props: WeekProps) {
     }
     if (r.ok) {
       const w = await loadWeek();
-      setScreen(w ? "week" : "login");
-      if (!w) setError("Signed in, but the week could not be loaded. Reload the page.");
+      if (w) {
+        await enterWeekOrAutoResume(w);
+      } else {
+        setScreen("login");
+        setError("Signed in, but the week could not be loaded. Reload the page.");
+      }
       return;
     }
     setError(r.data.message ?? "Something went wrong. Try again.");
@@ -202,50 +410,54 @@ export default function StudentApp(props: WeekProps) {
     doLogin(true);
   }
 
-  // ------------------------------------------------------------------ start
-  async function doStart(activityId: string, pos: PosResult | null) {
-    setBusy(true);
-    setError(null);
-    const r = await post<Started>("/api/s/start", { activityId, ...posFields(pos) });
-    setBusy(false);
-    if (r.ok) {
-      setStarted(r.data);
-      setSubmitted(null);
-      const draftKey = `sap:${activityId}:${r.data.attemptNo}:${week?.student.index ?? index}`;
-      setAnswers(loadDraft<Record<string, unknown>>(draftKey) ?? {});
-      setSubmitState({ status: "idle" });
-      setConfirmIncomplete(false);
-      setScreen("activity");
-      window.scrollTo({ top: 0 });
-      return;
+  // Starts (or resumes) an activity immediately after confirmation (or when resuming an in-progress attempt).
+  function proceedToStart(activityId: string) {
+    setPendingStart({ activityId });
+    if (week?.week.geofenceEnabled) {
+      setLoc({ status: "intro" });
+      setScreen("locate");
+    } else {
+      void doStart(activityId, null);
     }
-    if (r.data.error === "location") return handleDenial(r.data, activityId);
-    if (r.status === 401) {
-      setScreen("login");
-      setError(r.data.message ?? "Sign in again.");
-      return;
-    }
-    setScreen("week");
-    setError(r.data.message ?? "Could not start the activity.");
-    loadWeek();
   }
 
   function onStart(activityId: string) {
-    // If this activity is already open in memory (student tapped "Back"), resume immediately without re-checking location.
+    // If this activity is already open in memory (student tapped "Back"), resume immediately without confirmation or re-checking location.
     if (started && !submitted && started.activity.id === activityId) {
       setError(null);
       setScreen("activity");
       window.scrollTo({ top: 0 });
       return;
     }
-    setPendingStart({ activityId });
-    if (week?.week.geofenceEnabled) {
-      setLoc({ status: "intro" });
-      setScreen("locate");
-    } else {
-      doStart(activityId, null);
+    const act = week?.activities.find((a) => a.id === activityId);
+    // If the server already has an active unexpired draft for this activity, continue right away without confirmation.
+    if (act?.activeDraft) {
+      proceedToStart(activityId);
+      return;
     }
+    // Starting a brand-new attempt (Attempt 1 or Try again / Attempt 2+): ask the student to confirm first.
+    const nextAttemptNo = act
+      ? act.attemptsUsed + 1
+      : started && started.activity.id === activityId && submitted
+        ? submitted.attemptNo + 1
+        : 1;
+    const maxAttempts = act?.maxAttempts ?? started?.maxAttempts ?? 1;
+    const title = act?.title ?? started?.activity.title ?? "Activity";
+    const timeLimitMinutes = act?.timeLimitMinutes ?? started?.timeLimitMinutes ?? null;
+    const closesAt = week?.week.closesAt ?? props.closesAt;
+    setConfirmStart({ activityId, title, nextAttemptNo, maxAttempts, timeLimitMinutes, closesAt });
   }
+
+  // Close confirmation popup on Escape
+  useEffect(() => {
+    if (!confirmStart) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmStart(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [confirmStart]);
+
   const isStarting = (activityId: string) => busy && pendingStart?.activityId === activityId;
 
   // ----------------------------------------------------------------- submit
@@ -253,44 +465,76 @@ export default function StudentApp(props: WeekProps) {
 
   function updateAnswers(next: Record<string, unknown>) {
     setAnswers(next);
+    answersRef.current = next;
     if (draftKey) saveDraft(draftKey, next);
     setConfirmIncomplete(false);
+    dirtyRef.current = true;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      void flushServerSave(false);
+    }, 1200);
   }
 
+  // Reads answersRef.current so typing/clicking answers never recreates `submit` or retriggers auto-submit effects.
   const submit = useCallback(
     async (auto: boolean) => {
-      if (!started || submitting.current) return;
+      const cur = startedRef.current;
+      if (!cur || submitting.current) return;
+      if (auto && autoSubmitBlocked.current) return;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
       submitting.current = true;
       setSubmitState({ status: "sending" });
       const r = await post<Submitted>(
         "/api/s/submit",
-        { activityId: started.activity.id, ticket: started.ticket, answers, auto },
+        { activityId: cur.activity.id, ticket: cur.ticket, answers: answersRef.current, auto },
         { retries: 6, onRetry: (n) => setSubmitState({ status: "sending", retry: n }) },
       );
       submitting.current = false;
       if (r.ok) {
-        clearDraft(draftKey);
+        dirtyRef.current = false;
+        if (draftKey) clearDraft(draftKey);
         setSubmitted(r.data);
+        submittedRef.current = r.data;
         setSubmitState({ status: "idle" });
         setScreen("result");
         window.scrollTo({ top: 0 });
-        loadWeek();
+        void loadWeek();
+        return;
+      }
+      // Terminal expiry/attempt rejections stop any further auto-submit loop (Fix 3) and sync server-finalized scores.
+      if (r.data.error === "time_up" || r.data.error === "window" || r.data.error === "attempts") {
+        autoSubmitBlocked.current = true;
+        dirtyRef.current = false;
+        if (draftKey) clearDraft(draftKey);
+        setSubmitState({
+          status: "expired",
+          message:
+            r.data.error === "attempts"
+              ? r.data.message ?? "You have no attempts left on this activity. Your best score counts."
+              : "Time has ended. Your saved answers have been submitted automatically — return to the week screen to view your score.",
+        });
+        void loadWeek();
         return;
       }
       setSubmitState({ status: "error", message: r.data.message ?? "Your answers were not saved yet. They are kept on this device. Try again." });
     },
-    [started, answers, draftKey, loadWeek],
+    [draftKey, loadWeek],
   );
 
   // ----------------------------------------------------------------- render
   const weekClosesAt = week ? Date.parse(week.week.closesAt) : Date.parse(props.closesAt);
   const activeDeadline = started?.expiresAt ? Math.min(Date.parse(started.expiresAt), weekClosesAt) : weekClosesAt;
 
-  // Guarantee auto-submit when time runs out (personal activity timer or week close), even if the student clicked "Back (answers are kept)" or returned from another tab.
+  // Trigger client-side auto-submit right at 0:00 (and the server also auto-submits independently if the browser is closed).
+  // Because `submit` no longer depends on `answers` and respects `autoSubmitBlocked`, this will never loop on expiry.
   useEffect(() => {
     if (!started || submitted || screen === "result") return;
     const triggerIfDue = () => {
-      if (serverNow() >= activeDeadline && !submitting.current) {
+      if (serverNow() >= activeDeadline && !submitting.current && !autoSubmitBlocked.current) {
         void submit(true);
       }
     };
@@ -319,7 +563,21 @@ export default function StudentApp(props: WeekProps) {
           <span className="truncate text-sm font-semibold text-ink">{props.className}</span>
         </div>
         {week && screen !== "boot" && (
-          <button className="btn-link text-sm" onClick={async () => { await post("/api/s/logout", {}); setWeek(null); setStarted(null); setSubmitted(null); setIndex(""); setScreen("login"); }}>
+          <button
+            className="btn-link text-sm"
+            onClick={async () => {
+              await flushServerSave(true);
+              await post("/api/s/logout", {});
+              setWeek(null);
+              setStarted(null);
+              startedRef.current = null;
+              setSubmitted(null);
+              submittedRef.current = null;
+              setConfirmStart(null);
+              setIndex("");
+              setScreen("login");
+            }}
+          >
             Sign out
           </button>
         )}
@@ -426,11 +684,10 @@ export default function StudentApp(props: WeekProps) {
           <ul className="stagger grid gap-3">
             {week.activities.map((a) => {
               const inMemory = Boolean(started && !submitted && started.activity.id === a.id);
-              const hasDraft =
-                !inMemory &&
-                (a.status === "not_started" || a.status === "can_retry") &&
-                Boolean(loadDraft(`sap:${a.id}:${a.attemptsUsed + 1}:${week.student.index}`));
-              const inProgress = inMemory || hasDraft;
+              const hasServerDraft = Boolean(a.activeDraft);
+              const inProgress = inMemory || hasServerDraft || a.status === "in_progress";
+              const currentAttemptNo = a.activeDraft?.attemptNo ?? (inMemory && started ? started.attemptNo : a.attemptsUsed + 1);
+              const actionable = a.status === "in_progress" || a.status === "not_started" || a.status === "can_retry";
               return (
                 <li key={a.id} className="card-raised p-6">
                   <div className="flex items-start justify-between gap-6">
@@ -438,23 +695,31 @@ export default function StudentApp(props: WeekProps) {
                       <p className="label">Activity {a.position}</p>
                       <h2 className="text-ink text-xl font-medium leading-snug">{a.title}</h2>
                       <p className="text-sm">
-                        {inProgress ? "In progress · answers saved on this device" : statusText(a)}
+                        {inProgress
+                          ? `Attempt ${currentAttemptNo} of ${a.maxAttempts} in progress${a.activeDraft ? ` · ends ${fmt(a.activeDraft.expiresAt)}` : ""}`
+                          : statusText(a)}
                         {a.timeLimitMinutes != null ? ` · ${a.timeLimitMinutes} min time limit` : ""}
                         {a.flagged ? " · flagged for review" : ""}
                       </p>
                       {a.timeLimitMinutes != null && !inProgress && (a.status === "not_started" || a.status === "can_retry") && (
                         <p className="text-xs text-muted">
-                          Your {a.timeLimitMinutes}-minute countdown starts as soon as you click Start.
+                          Your {a.timeLimitMinutes}-minute countdown starts once you confirm.
                         </p>
                       )}
                     </div>
                     <Stat value={a.best == null ? "–" : `${fmtNum(a.best)}`} label={`Best of ${fmtNum(a.maxScore)}`} size="md" />
                   </div>
-                  {(a.status === "not_started" || a.status === "can_retry") && (
+                  {actionable && (
                     <button className="btn btn-brand mt-5" disabled={busy} aria-busy={isStarting(a.id)} onClick={() => onStart(a.id)}>
                       <Busy
                         busy={isStarting(a.id)}
-                        label={inProgress ? "Continue" : a.status === "not_started" ? "Start activity" : `Try again (${a.attemptsLeft} left)`}
+                        label={
+                          inProgress
+                            ? `Continue attempt ${currentAttemptNo}`
+                            : a.status === "not_started"
+                              ? "Start activity"
+                              : `Try again (${a.attemptsLeft} left)`
+                        }
                         busyLabel={inProgress ? "Resuming…" : "Starting…"}
                         arrow
                       />
@@ -497,7 +762,12 @@ export default function StudentApp(props: WeekProps) {
                 highlightUrgent
                 onZero={() => submit(true)}
               />
-              <ProgressPill type={started.activity.type} view={started.activity.view} value={answers} />
+              <div className="flex items-center gap-2">
+                {saveState === "saving" && <span className="text-xs text-muted">Saving…</span>}
+                {saveState === "saved" && <span className="text-xs text-ok font-medium">Saved</span>}
+                {saveState === "offline" && <span className="text-xs text-bad font-medium">Saved on device</span>}
+                <ProgressPill type={started.activity.type} view={started.activity.view} value={answers} />
+              </div>
             </div>
             <ProgressBar type={started.activity.type} view={started.activity.view} value={answers} />
           </div>
@@ -512,28 +782,55 @@ export default function StudentApp(props: WeekProps) {
               <p className="notice" role="status">{submitState.retry ? `Connection problem. Retrying (${submitState.retry} of 6). Keep this page open.` : "Submitting your answers…"}</p>
             )}
             {submitState.status === "error" && <p className="notice notice-bad" role="alert">{submitState.message}</p>}
-            {confirmIncomplete && <p className="notice" role="alert">Some questions have no answer yet. Submit anyway?</p>}
+            {submitState.status === "expired" && <p className="notice" role="status">{submitState.message}</p>}
+            {confirmIncomplete && submitState.status !== "expired" && <p className="notice" role="alert">Some questions have no answer yet. Submit anyway?</p>}
             <div className="flex flex-wrap gap-3">
-              <button
-                className="btn btn-primary"
-                disabled={submitState.status === "sending"}
-                aria-busy={submitState.status === "sending"}
-                onClick={() => {
-                  const r = RENDERERS[started.activity.type]?.progress(started.activity.view, answers);
-                  if (r && r.done < r.total && !confirmIncomplete) return setConfirmIncomplete(true);
-                  submit(false);
-                }}
-              >
-                <Busy
-                  busy={submitState.status === "sending"}
-                  label={submitState.status === "error" ? "Try submitting again" : confirmIncomplete ? "Yes, submit now" : "Submit"}
-                  busyLabel="Submitting…"
-                  arrow
-                />
-              </button>
-              <button className="btn btn-secondary" onClick={() => { setScreen("week"); }}>Back (answers are kept)</button>
+              {submitState.status === "expired" ? (
+                <button
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    setStarted(null);
+                    startedRef.current = null;
+                    setSubmitState({ status: "idle" });
+                    await loadWeek();
+                    setScreen("week");
+                  }}
+                >
+                  View week &amp; scores <Arrow />
+                </button>
+              ) : (
+                <>
+                  <button
+                    className="btn btn-primary"
+                    disabled={submitState.status === "sending"}
+                    aria-busy={submitState.status === "sending"}
+                    onClick={() => {
+                      const r = RENDERERS[started.activity.type]?.progress(started.activity.view, answers);
+                      if (r && r.done < r.total && !confirmIncomplete) return setConfirmIncomplete(true);
+                      void submit(false);
+                    }}
+                  >
+                    <Busy
+                      busy={submitState.status === "sending"}
+                      label={submitState.status === "error" ? "Try submitting again" : confirmIncomplete ? "Yes, submit now" : "Submit"}
+                      busyLabel="Submitting…"
+                      arrow
+                    />
+                  </button>
+                  <button
+                    className="btn btn-secondary"
+                    onClick={() => {
+                      void flushServerSave(false);
+                      setScreen("week");
+                      void loadWeek({ active: true });
+                    }}
+                  >
+                    Back (answers are kept)
+                  </button>
+                </>
+              )}
             </div>
-            <p className="text-sm">Your answers are saved on this device as you work. When time runs out they are submitted and graded automatically.</p>
+            <p className="text-sm">Your answers save automatically to the server as you work. If you leave and come back before time runs out, you can continue right where you left off. When time runs out, your saved answers are graded automatically.</p>
           </div>
         </section>
       )}
@@ -555,9 +852,70 @@ export default function StudentApp(props: WeekProps) {
                 <Busy busy={isStarting(started.activity.id)} label={`Try again (${submitted.attemptsLeft} left)`} busyLabel="Starting…" arrow />
               </button>
             )}
-            <button className="btn btn-secondary" onClick={() => setScreen("week")}>Back to this week</button>
+            <button
+              className="btn btn-secondary"
+              onClick={() => {
+                setScreen("week");
+                void loadWeek();
+              }}
+            >
+              Back to this week
+            </button>
           </div>
         </section>
+      )}
+
+      {confirmStart && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-start-title"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setConfirmStart(null);
+          }}
+        >
+          <div className="card-raised fade-in w-full max-w-md space-y-5 p-6">
+            <div className="space-y-1.5">
+              <p className="label">Attempt {confirmStart.nextAttemptNo} of {confirmStart.maxAttempts}</p>
+              <h2 id="confirm-start-title" className="display text-2xl">
+                {confirmStart.nextAttemptNo > 1 ? `Start attempt ${confirmStart.nextAttemptNo}?` : "Start this activity?"}
+              </h2>
+              <p className="text-sm text-ink font-medium">{confirmStart.title}</p>
+            </div>
+            <div className="notice text-sm space-y-2">
+              {confirmStart.timeLimitMinutes != null ? (
+                <p>
+                  Your <strong>{confirmStart.timeLimitMinutes}-minute timer</strong> starts as soon as you confirm and cannot be paused.
+                </p>
+              ) : (
+                <p>
+                  This activity closes at <strong>{fmt(confirmStart.closesAt)}</strong>.
+                </p>
+              )}
+              <p>
+                Your answers save automatically as you work. If you leave and come back before time runs out, you can continue; when time ends, your saved answers will be submitted automatically.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
+              <button type="button" className="btn btn-secondary" onClick={() => setConfirmStart(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                autoFocus
+                onClick={() => {
+                  const id = confirmStart.activityId;
+                  setConfirmStart(null);
+                  proceedToStart(id);
+                }}
+              >
+                Confirm &amp; start <Arrow />
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </main>
   );
@@ -603,8 +961,9 @@ function WeekClock({ data, onChange }: { data: WeekData; onChange: () => void })
   return <p className="notice">This week closed on <strong>{fmt(closesAt)}</strong>. Your scores are below.</p>;
 }
 
-function statusText(a: WeekData["activities"][number]) {
+function statusText(a: WeekActivity) {
   switch (a.status) {
+    case "in_progress": return `Attempt ${a.activeDraft?.attemptNo ?? a.attemptsUsed + 1} of ${a.maxAttempts} in progress`;
     case "not_started": return `Not started · ${a.maxAttempts} attempt${a.maxAttempts > 1 ? "s" : ""}, best counts`;
     case "can_retry": return `${a.attemptsUsed} of ${a.maxAttempts} attempts used`;
     case "done": return a.attemptsUsed ? `Done · ${a.attemptsUsed} attempt${a.attemptsUsed > 1 ? "s" : ""}` : "Not available";
@@ -640,7 +999,7 @@ function LoginInstructions({ geofenceEnabled }: { geofenceEnabled: boolean }) {
           )}
         </li>
         <li>
-          <strong>Type your answers &amp; watch the timer:</strong> Copy and paste is disabled in typing boxes — type your answers directly. Your remaining time stays visible at the top of the screen, answers save on your device as you work, and the system automatically submits and grades when time runs out.
+          <strong>Type your answers &amp; watch the timer:</strong> Copy and paste is disabled in typing boxes — type your answers directly. Your answers save automatically as you work, so if you leave and return before time ends you can continue, and when time runs out your answers are submitted and graded automatically.
         </li>
       </ol>
     </section>

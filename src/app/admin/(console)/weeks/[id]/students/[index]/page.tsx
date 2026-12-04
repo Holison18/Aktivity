@@ -4,10 +4,11 @@ import { notFound } from "next/navigation";
 import { z } from "zod";
 import { db, must } from "@/lib/supabase/service";
 import { requireAdmin } from "@/lib/server/admin";
+import { finalizeExpiredDrafts } from "@/lib/server/drafts";
 import { ResultView } from "@/components/ResultView";
 import { OverrideForm, EndOverrideButton } from "@/components/admin/OverrideForm";
 import { describeAnswers } from "@/lib/activities/registry";
-import { formatAccra } from "@/lib/window";
+import { formatAccra, SUBMIT_GRACE_MS } from "@/lib/window";
 import type { ScoreResult } from "@/lib/activities/types";
 import { requestTime } from "@/lib/server/http";
 
@@ -16,6 +17,7 @@ export default async function StudentDetail(props: PageProps<"/admin/weeks/[id]/
   const { id, index: rawIndex } = await props.params;
   const index = decodeURIComponent(rawIndex);
   if (!z.uuid().safeParse(id).success) notFound();
+  await finalizeExpiredDrafts({ weekId: id, indexNumber: index, graceMs: SUBMIT_GRACE_MS });
   const [weekRes, actsRes, evRes, ovRes] = await Promise.all([
     db().from("weeks").select("id, class_id, number, title").eq("id", id).maybeSingle(),
     db().from("activities").select("id, position, title, type, config").eq("week_id", id).order("position"),

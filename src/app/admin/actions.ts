@@ -5,6 +5,7 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { requireAdmin } from "@/lib/server/admin";
+import { syncDraftDeadlines } from "@/lib/server/drafts";
 import { db, must } from "@/lib/supabase/service";
 import { randomToken } from "@/lib/tokens";
 import { accraLocalToIso, extendClose } from "@/lib/window";
@@ -305,6 +306,7 @@ export async function saveWeek(input: z.input<typeof weekSchema>): Promise<Actio
       ? await db().from("weeks").update(row).eq("id", id).select("id").single()
       : await db().from("weeks").insert({ ...row, link_token: randomToken(12) }).select("id").single();
     const saved = must(res, "save week") as { id: string };
+    if (id) await syncDraftDeadlines(saved.id, Date.parse(closes_at));
     revalidatePath("/admin", "layout");
     return { ok: true, id: saved.id };
   } catch (e) {
@@ -344,6 +346,7 @@ export async function extendWeek(weekId: string): Promise<ActionResult<{ closes_
     const w = must(await db().from("weeks").select("closes_at").eq("id", z.uuid().parse(weekId)).single(), "load week") as { closes_at: string };
     const closes_at = extendClose(w.closes_at, 1).toISOString();
     must(await db().from("weeks").update({ closes_at }).eq("id", weekId), "extend week");
+    await syncDraftDeadlines(weekId, Date.parse(closes_at));
     revalidatePath("/admin", "layout");
     return { ok: true, closes_at };
   } catch (e) {
@@ -359,6 +362,7 @@ export async function closeWeekNow(weekId: string): Promise<ActionResult> {
     const now = Date.now();
     const closes_at = new Date(Math.max(now, Date.parse(w.opens_at) + 1000)).toISOString();
     must(await db().from("weeks").update({ closes_at }).eq("id", weekId), "close week");
+    await syncDraftDeadlines(weekId, Date.parse(closes_at));
     revalidatePath("/admin", "layout");
     return { ok: true };
   } catch (e) {
@@ -529,13 +533,17 @@ export async function createOverride(input: z.input<typeof overrideSchema>): Pro
   try {
     const admin = await requireAdmin();
     const v = overrideSchema.parse(input);
-    const week = must(await db().from("weeks").select("class_id").eq("id", v.week_id).single(), "load week") as { class_id: string };
+    const week = must(await db().from("weeks").select("class_id, closes_at").eq("id", v.week_id).single(), "load week") as { class_id: string; closes_at: string };
     const expires_at = accraLocalToIso(v.expires_local);
     if (Date.parse(expires_at) <= Date.now()) return { ok: false, error: "The expiry must be in the future." };
+    const idx = normalizeIndex(v.index_number);
     must(
-      await db().from("overrides").insert({ week_id: v.week_id, class_id: week.class_id, index_number: normalizeIndex(v.index_number), kind: v.kind, reason: v.reason, expires_at, created_by: admin.userId }),
+      await db().from("overrides").insert({ week_id: v.week_id, class_id: week.class_id, index_number: idx, kind: v.kind, reason: v.reason, expires_at, created_by: admin.userId }),
       "create exception",
     );
+    if (v.kind === "time") {
+      await syncDraftDeadlines(v.week_id, Math.max(Date.parse(week.closes_at), Date.parse(expires_at)), idx);
+    }
     revalidatePath("/admin", "layout");
     return { ok: true };
   } catch (e) {

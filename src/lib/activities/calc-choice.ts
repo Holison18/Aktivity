@@ -32,7 +32,15 @@ const pairMulti = z.object({
 
 export const calcConfig = z.object({
   numeric: z
-    .array(z.object({ id, text: z.string().min(1).max(600), unit: z.string().max(30).default(""), vars: z.record(varName, variable).default({}) }))
+    .array(
+      z.object({
+        id,
+        text: z.string().max(600).default(""),
+        prefix: z.string().max(60).default(""),
+        unit: z.string().max(30).default(""),
+        vars: z.record(varName, variable).default({}),
+      }),
+    )
     .max(20)
     .default([]),
   pairs: z.array(z.union([pairMulti, pairLegacy])).max(20).default([]),
@@ -131,7 +139,15 @@ export const calcChoice: ActivityType<C, K, A> = {
 
   view(config, index) {
     return {
-      numeric: config.numeric.map((q) => ({ id: q.id, text: fillTemplate(q.text, questionVars(q, index)), unit: q.unit })),
+      numeric: config.numeric.map((q) => {
+        const vars = questionVars(q, index);
+        return {
+          id: q.id,
+          text: fillTemplate(q.text, vars),
+          prefix: fillTemplate(q.prefix, vars),
+          unit: q.unit,
+        };
+      }),
       pairs: config.pairs.map((p) => {
         if ("options" in p) {
           return {
@@ -162,9 +178,12 @@ export const calcChoice: ActivityType<C, K, A> = {
       const given = parseNumber(raw);
       const ok = withinTolerance(given, truth, k.tolerance);
       if (ok) score += k.points;
+      const text = fillTemplate(q.text, vars).trim();
+      const prefix = fillTemplate(q.prefix, vars).trim();
+      const label = text || [prefix, "____", q.unit].filter(Boolean).join(" ").trim() || q.id;
       return {
         id: q.id,
-        label: fillTemplate(q.text, vars),
+        label,
         ok,
         points: ok ? k.points : 0,
         maxPoints: k.points,
@@ -207,6 +226,7 @@ export const calcChoice: ActivityType<C, K, A> = {
     const errs: string[] = [];
     if (config.numeric.length + config.pairs.length === 0) errs.push("Add at least one calculation or pair.");
     for (const q of config.numeric) {
+      if (!q.text.trim() && !q.prefix.trim()) errs.push(`Question "${q.id}": provide text or prefix.`);
       const k = key.numeric[q.id];
       if (!k) { errs.push(`Question "${q.id}" has no answer key entry.`); continue; }
       if (k.tolerance.abs == null && k.tolerance.rel == null) errs.push(`Question "${q.id}": set an absolute or relative tolerance.`);

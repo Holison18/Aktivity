@@ -3,9 +3,10 @@ import "server-only";
 import ExcelJS from "exceljs";
 import { db, must } from "../supabase/service";
 import { selectAll } from "./admin";
+import { finalizeExpiredDrafts } from "./drafts";
 import { bestFromAttempts, totals, type ActivityMeta } from "../results";
 import { describeAnswers } from "../activities/registry";
-import { formatAccra } from "../window";
+import { formatAccra, SUBMIT_GRACE_MS } from "../window";
 import { APP_NAME } from "../env";
 
 type Week = { id: string; number: number; title: string; opens_at: string; closes_at: string };
@@ -14,6 +15,7 @@ type Attempt = { activity_id: string; index_number: string; attempt_no: number; 
 type Event = { created_at: string; week_id: string | null; activity_id: string | null; index_number: string | null; event: string; allowed: boolean; reason: string | null; lat: number | null; lng: number | null; accuracy_m: number | null; distance_m: number | null; user_agent: string | null };
 
 export async function buildWorkbook(scope: { classId: string; weekId?: string }): Promise<{ buffer: Buffer; filename: string }> {
+  await finalizeExpiredDrafts({ classId: scope.classId, weekId: scope.weekId, graceMs: SUBMIT_GRACE_MS });
   let wq = db().from("weeks").select("id, number, title, opens_at, closes_at").eq("class_id", scope.classId).order("number");
   if (scope.weekId) wq = wq.eq("id", scope.weekId);
 

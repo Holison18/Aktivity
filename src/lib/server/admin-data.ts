@@ -1,8 +1,9 @@
 import "server-only";
 import { headers } from "next/headers";
 import { db, must } from "../supabase/service";
+import { finalizeExpiredDrafts } from "./drafts";
 import { totals, type ActivityMeta, type Best } from "../results";
-import { windowLabel, windowState } from "../window";
+import { SUBMIT_GRACE_MS, windowLabel, windowState } from "../window";
 import type { ClassOption } from "@/components/admin/WeekForm";
 import type { QrTarget } from "@/components/admin/QrProjector";
 
@@ -65,6 +66,7 @@ export type ResultsPayload = {
 
 /** Loads live week results in a single RPC round-trip, shared by /api/admin/results and the SSR results page. */
 export async function fetchWeekResults(weekId: string): Promise<ResultsPayload | null> {
+  await finalizeExpiredDrafts({ weekId, graceMs: SUBMIT_GRACE_MS });
   const data = must(await db().rpc("week_results", { p_week: weekId }), "week results") as (Omit<ResultsPayload, "rows" | "serverNow" | "registered_count"> & {
     students: { index_number: string; name: string; started: boolean; results: Record<string, Best> }[];
   }) | null;

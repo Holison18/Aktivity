@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkGeofence, haversineMeters, roundCoord, roundTo10 } from "@/lib/geo";
-import { attemptDeadlineMs, canStart, canSubmit, canSubmitAttempt, extendClose, windowState, SUBMIT_GRACE_MS, accraLocalToIso, isoToAccraLocal } from "@/lib/window";
+import { attemptDeadlineMs, canStart, canSubmit, canSubmitAttempt, effectiveWeekCloseMs, extendClose, windowState, SUBMIT_GRACE_MS, accraLocalToIso, isoToAccraLocal } from "@/lib/window";
 import { attemptsLeft, bestScore, nextAttemptNo, submissionDecision } from "@/lib/attempts";
 import { evaluate, fillTemplate } from "@/lib/expr";
 import { DEFAULT_INDEX_PATTERN, nameKey, normalizeIndex, isValidIndex, sameClassCode } from "@/lib/identity";
@@ -107,6 +107,10 @@ describe("time window (FR-07 to FR-11)", () => {
     expect(canSubmitAttempt(week, started + 20 * 60_000 + SUBMIT_GRACE_MS, started, 20)).toBe(false);
     // Untimed activity still follows week close
     expect(canSubmitAttempt(week, closes - 1000, started, null)).toBe(true);
+    // Effective week close uses the later of week close and any time override
+    expect(effectiveWeekCloseMs(week.closes_at, null)).toBe(closes);
+    expect(effectiveWeekCloseMs(week.closes_at, new Date(closes - 60_000).toISOString())).toBe(closes);
+    expect(effectiveWeekCloseMs(week.closes_at, new Date(closes + 600_000).toISOString())).toBe(closes + 600_000);
   });
   it("time exception opens the window for one student (FR-24) but not an unpublished week", () => {
     expect(canStart(week, closes + 3_600_000, true)).toBe(true);

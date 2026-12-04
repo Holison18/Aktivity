@@ -86,13 +86,13 @@ export function ChoiceGroup({ label, options, value, onChange, size = "md" }: { 
   );
 }
 
-function Item({ n, title, children }: { n: number; title: ReactNode; children: ReactNode }) {
+function Item({ n, title, children }: { n: number; title?: ReactNode; children: ReactNode }) {
   return (
     <li className="card p-5 sm:p-6">
       <div className="flex gap-3">
-        <span className="label pt-1 tabular-nums">{String(n).padStart(2, "0")}</span>
+        <span className={`label tabular-nums ${title ? "pt-1" : "pt-3.5"}`}>{String(n).padStart(2, "0")}</span>
         <div className="flex-1 space-y-4">
-          <p className="text-ink font-normal text-[1.02rem] leading-snug">{title}</p>
+          {title && <p className="text-ink font-normal text-[1.02rem] leading-snug">{title}</p>}
           {children}
         </div>
       </div>
@@ -243,7 +243,10 @@ function ratingProgress(view: RatingView, value: RatingValue) {
 }
 
 // ------------------------------------------------------- Calculation and choice
-type CalcView = { numeric: { id: string; text: string; unit: string }[]; pairs: { id: string; prompt: string; options: { id: string; text: string }[] }[] };
+type CalcView = {
+  numeric: { id: string; text: string; prefix?: string; unit: string }[];
+  pairs: { id: string; prompt: string; options: { id: string; text: string }[] }[];
+};
 type CalcValue = { calc?: Record<string, string>; pairs?: Record<string, string> };
 
 function CalcChoice({ view, value, onChange }: RendererProps<CalcView, CalcValue>) {
@@ -257,9 +260,15 @@ function CalcChoice({ view, value, onChange }: RendererProps<CalcView, CalcValue
       {view.numeric.length > 0 && (
         <ol className="space-y-3">
           {view.numeric.map((q) => (
-            <Item key={q.id} n={++n} title={q.text}>
-              <div className="flex items-center gap-3">
-                <label className="sr-only" htmlFor={`${uid}-q-${q.id}`}>Answer for question {n}</label>
+            <Item key={q.id} n={++n} title={q.text || undefined}>
+              <div className="flex flex-wrap items-center gap-3">
+                {q.prefix ? (
+                  <label htmlFor={`${uid}-q-${q.id}`} className="text-ink font-medium text-[1.02rem] whitespace-nowrap">
+                    {q.prefix}
+                  </label>
+                ) : (
+                  <label className="sr-only" htmlFor={`${uid}-q-${q.id}`}>Answer for question {n}</label>
+                )}
                 <input
                   id={`${uid}-q-${q.id}`}
                   className="field max-w-[14rem] tabular-nums"

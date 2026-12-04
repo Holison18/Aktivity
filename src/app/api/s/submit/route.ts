@@ -6,6 +6,7 @@ import { json, readBody, SESSION_ENDED } from "@/lib/server/http";
 import { submitBody } from "@/lib/server/schemas";
 import { db, must } from "@/lib/supabase/service";
 import { activeOverrides, logEvent, requestMeta, sessionValidUntil, verifyStudentCookie, weekById } from "@/lib/server/student";
+import { deleteDraft } from "@/lib/server/drafts";
 import { canSubmit, canSubmitAttempt } from "@/lib/window";
 import { attemptsLeft, bestScore, submissionDecision } from "@/lib/attempts";
 import { scoreSubmission } from "@/lib/activities/registry";
@@ -74,7 +75,10 @@ export async function POST(req: NextRequest) {
 
   let mine = must(mineRes, "load attempts") as AttemptRow[];
   const decision = submissionDecision(ticket.n, mine.map((m) => m.attempt_no), act.max_attempts);
-  if (decision === "duplicate") return reply(mine.find((m) => m.attempt_no === ticket.n)!, mine, true);
+  if (decision === "duplicate") {
+    await deleteDraft(act.id, student.index_number, ticket.n);
+    return reply(mine.find((m) => m.attempt_no === ticket.n)!, mine, true);
+  }
 
   // AR-2 window & personal activity timer, each with 60 s grace (FR-09, AC-4)
   if (!canSubmit(week, now, !!overrides.time)) {
@@ -97,7 +101,7 @@ export async function POST(req: NextRequest) {
     reveal: ticket.n >= act.max_attempts,
   });
 
-  // Write the attempt and access log concurrently instead of serially.
+  // Write the attempt, access log, and clear the in-progress draft concurrently.
   const [, ins] = await Promise.all([
     logEvent({ ...base, allowed: true, reason: body.data.auto ? "auto_submit" : "ok", position: body.data.position }),
     db().from("attempts").insert({
@@ -115,6 +119,7 @@ export async function POST(req: NextRequest) {
       flagged: false,
       flag_reason: null,
     }),
+    deleteDraft(act.id, student.index_number, ticket.n),
   ]);
   if (ins.error && ins.error.code !== "23505") throw new Error(ins.error.message);
 

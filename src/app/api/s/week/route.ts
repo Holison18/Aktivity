@@ -3,32 +3,47 @@ import type { NextRequest } from "next/server";
 import { json, SESSION_ENDED } from "@/lib/server/http";
 import { db, must } from "@/lib/supabase/service";
 import { activeOverrides, sessionCookie, sessionValidUntil, verifyStudentCookie, weekById } from "@/lib/server/student";
+import { finalizeExpiredDrafts, loadStudentDrafts, type AttemptDraftRow } from "@/lib/server/drafts";
 import { SESSION_COOKIE } from "@/lib/tokens";
 import { attemptsLeft, bestScore } from "@/lib/attempts";
-import { canStart, windowState } from "@/lib/window";
+import { attemptDeadlineMs, canStart, effectiveWeekCloseMs, SUBMIT_GRACE_MS, windowState } from "@/lib/window";
 
 export async function GET(req: NextRequest) {
   const session = verifyStudentCookie(req.cookies.get(SESSION_COOKIE)?.value);
   if (!session) return json(SESSION_ENDED, 401);
   const now = Date.now();
+  const fromActivity = req.nextUrl.searchParams.get("active") === "1";
 
-  // Single parallel round-trip: session validation + week activities + all attempts for this student in this class.
-  const [week, studentRes, overrides, actsRes, allAttemptsRes] = await Promise.all([
+  // Verify session context first.
+  const [week, studentRes, overrides, actsRes] = await Promise.all([
     weekById(session.w),
     db().from("students").select("index_number, name").eq("class_id", session.c).eq("index_number", session.i).maybeSingle(),
     activeOverrides(session.w, session.i, now),
     db().from("activities").select("id, position, type, title, max_attempts, max_score, time_limit_minutes").eq("week_id", session.w).order("position"),
-    db()
-      .from("attempts")
-      .select("activity_id, attempt_no, score, max_score, flagged, activities!inner(title, week_id, weeks!inner(number, title))")
-      .eq("class_id", session.c)
-      .eq("index_number", session.i),
   ]);
 
   const student = must(studentRes, "load student") as { index_number: string; name: string } | null;
   if (!week || week.class_id !== session.c || !student || now >= sessionValidUntil(session, week, overrides)) {
     return json(SESSION_ENDED, 401);
   }
+
+  // Finalize any expired drafts for this student before building status & scores.
+  // When polling from an active quiz screen, preserve the 60s submit grace so the browser's t=0 submit wins first.
+  await finalizeExpiredDrafts({
+    weekId: week.id,
+    indexNumber: student.index_number,
+    graceMs: fromActivity ? SUBMIT_GRACE_MS : 0,
+    now,
+  });
+
+  const [allAttemptsRes, draftState] = await Promise.all([
+    db()
+      .from("attempts")
+      .select("activity_id, attempt_no, score, max_score, flagged, activities!inner(title, week_id, weeks!inner(number, title))")
+      .eq("class_id", session.c)
+      .eq("index_number", session.i),
+    loadStudentDrafts(week.id, student.index_number),
+  ]);
 
   const acts = must(actsRes, "load activities") as { id: string; position: number; type: string; title: string; max_attempts: number; max_score: number; time_limit_minutes: number | null }[];
   const allAttempts = must(allAttemptsRes, "load attempts") as unknown as {
@@ -42,6 +57,7 @@ export async function GET(req: NextRequest) {
 
   const state = windowState(week, now);
   const open = canStart(week, now, !!overrides.time);
+  const effectiveWeekClose = effectiveWeekCloseMs(week.closes_at, overrides.time?.expires_at);
   const currentByActivity = new Map<string, { attempt_no: number; score: number; max_score: number; flagged: boolean }[]>();
   const pastMap = new Map<string, { week: number; weekTitle: string; title: string; best: number; max: number }>();
 
@@ -63,10 +79,31 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  const draftsByActivity = new Map<string, AttemptDraftRow[]>();
+  for (const d of draftState.drafts) {
+    const list = draftsByActivity.get(d.activity_id);
+    if (list) list.push(d);
+    else draftsByActivity.set(d.activity_id, [d]);
+  }
+
   const activities = acts.map((a) => {
     const mine = currentByActivity.get(a.id) ?? [];
+    const savedNos = new Set(mine.map((m) => m.attempt_no));
     const used = mine.length;
     const left = attemptsLeft(used, a.max_attempts);
+    const activeRow = (draftsByActivity.get(a.id) ?? []).find((d) => {
+      if (savedNos.has(d.attempt_no)) return false;
+      const dl = attemptDeadlineMs(Date.parse(d.started_at), a.time_limit_minutes, effectiveWeekClose);
+      return now < dl;
+    });
+    const activeDraft = activeRow
+      ? {
+          attemptNo: activeRow.attempt_no,
+          startedAt: activeRow.started_at,
+          expiresAt: new Date(attemptDeadlineMs(Date.parse(activeRow.started_at), a.time_limit_minutes, effectiveWeekClose)).toISOString(),
+        }
+      : null;
+
     return {
       id: a.id,
       position: a.position,
@@ -79,7 +116,8 @@ export async function GET(req: NextRequest) {
       attemptsLeft: left,
       best: bestScore(mine),
       flagged: mine.some((t) => t.flagged),
-      status: used === 0 ? (open ? "not_started" : "unavailable") : left > 0 && open ? "can_retry" : "done",
+      activeDraft,
+      status: activeDraft && open ? "in_progress" : used === 0 ? (open ? "not_started" : "unavailable") : left > 0 && open ? "can_retry" : "done",
     };
   });
 
@@ -91,7 +129,7 @@ export async function GET(req: NextRequest) {
       number: week.number,
       title: week.title,
       opensAt: week.opens_at,
-      closesAt: overrides.time && Date.parse(overrides.time.expires_at) > Date.parse(week.closes_at) ? overrides.time.expires_at : week.closes_at,
+      closesAt: new Date(effectiveWeekClose).toISOString(),
       state: overrides.time && week.published ? "open" : state,
       geofenceEnabled: week.geofence_enabled && !overrides.geofence,
       maxAccuracyM: week.max_accuracy_m,

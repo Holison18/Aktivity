@@ -194,6 +194,23 @@ describe("calculation and choice scorer (FR-26)", () => {
     expect(bad.score).toBe(0);
     expect(bad.sections[0].items[0].given).toBe("Plagiarism");
   });
+  it("supports inline numeric prefix (e.g. N = [box] channels) with empty text", () => {
+    const cfg = {
+      numeric: [{ id: "n_ch", text: "", prefix: "a. N =", unit: "channels", vars: {} }],
+      pairs: [],
+    };
+    const key = {
+      numeric: { n_ch: { formula: "5", tolerance: { abs: 0 }, points: 1, work: "3 + 1 + 1 = 5", display: "fixed:0" } },
+      pairs: {},
+    };
+    expect(parseActivity("calc_choice", cfg, key).maxScore).toBe(1);
+    const v = publicView("calc_choice", cfg, IDX) as { numeric: { text: string; prefix: string; unit: string }[] };
+    expect(v.numeric[0]).toEqual({ id: "n_ch", text: "", prefix: "a. N =", unit: "channels" });
+    const scored = scoreSubmission("calc_choice", cfg, key, { calc: { n_ch: "5" } }, ctx(true)).result;
+    expect(scored.score).toBe(1);
+    expect(scored.sections[0].items[0].label).toBe("a. N = ____ channels");
+    expect(() => parseActivity("calc_choice", { numeric: [{ id: "empty", text: "", prefix: "", unit: "Hz", vars: {} }], pairs: [] }, { numeric: { empty: { formula: "5", tolerance: { abs: 0 }, points: 1, display: "fixed:0" } }, pairs: {} })).toThrow(/provide text or prefix/);
+  });
 });
 
 it("every registered type has the full module contract (NF-13)", () => {

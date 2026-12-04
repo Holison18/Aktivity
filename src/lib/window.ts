@@ -40,6 +40,19 @@ export function canSubmit(week: WindowWeek, now: number, timeOverride = false): 
 }
 
 /**
+ * Effective week closing instant for a student: the later of the week's closing time
+ * and any active per-student time override.
+ */
+export function effectiveWeekCloseMs(
+  weekClosesAt: string | Date,
+  timeOverrideExpiresAt?: string | Date | null,
+): number {
+  const close = ms(weekClosesAt);
+  if (!timeOverrideExpiresAt) return close;
+  return Math.max(close, ms(timeOverrideExpiresAt));
+}
+
+/**
  * Effective deadline for a started attempt: the earlier of (startedAt + timeLimitMinutes)
  * and the week's closing time (or time override). When timeLimitMinutes is null, uses weekClosesAtMs.
  */

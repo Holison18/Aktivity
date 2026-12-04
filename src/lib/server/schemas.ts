@@ -32,6 +32,12 @@ export const startBody = z.object({
   positionError: positionErrorSchema.nullish(),
 });
 
+export const saveDraftBody = z.object({
+  activityId: z.uuid(),
+  ticket: z.string().min(10).max(2000),
+  answers: z.unknown(),
+});
+
 export const submitBody = z.object({
   activityId: z.uuid(),
   ticket: z.string().min(10).max(2000),

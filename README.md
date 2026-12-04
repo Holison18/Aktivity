@@ -54,6 +54,8 @@ node scripts/load-test.mjs https://your-site /w/<token> <CLASSCODE> <centre-lat>
    - `supabase/migrations/0002_service_role_grants.sql`
    - `supabase/migrations/0003_perf_indexes.sql`
    - `supabase/migrations/0004_allow_more_activities.sql`
+   - `supabase/migrations/0005_activity_time_limit.sql`
+   - `supabase/migrations/0006_attempt_drafts.sql`
 2. **Verify local env readiness:** run `npm run check:prod` to confirm all required variables are populated in `.env.local` (especially a 32+ character `SESSION_SECRET`).
 3. **Import the project in Vercel** (Framework Preset: **Next.js**, Node.js `>=20.9`).
 4. **Add Environment Variables** in Vercel (**Project Settings → Environment Variables** for Production):
